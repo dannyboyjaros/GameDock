@@ -40,6 +40,12 @@ try:
 
         def createWindow(self, _window_type):  # noqa: N802 (Qt API)
             return None
+
+    class _SilentView(QWebEngineView):
+        """Hidden view: even a misbehaving page cannot create native windows."""
+
+        def createWindow(self, _window_type):  # noqa: N802 (Qt API)
+            return None
 except Exception as _webengine_error:  # pragma: no cover - depends on install
     WEBENGINE_AVAILABLE = False
     _WEBENGINE_IMPORT_ERROR = str(_webengine_error)
@@ -47,6 +53,7 @@ except Exception as _webengine_error:  # pragma: no cover - depends on install
     QWebEngineUrlRequestInterceptor = object
     QWebEngineView = object
     _SilentPage = object
+    _SilentView = object
 
 from .paths import WEB_PROFILE_DIR
 from .sdk import guess_host
@@ -229,7 +236,7 @@ class BrowserResolver(QObject):
         profile = self.ensure_profile()
         page = _SilentPage(profile, self)
         self._page = page
-        view = QWebEngineView()
+        view = _SilentView()
         view.setPage(page)
         view.resize(1280, 900)
         view.hide()

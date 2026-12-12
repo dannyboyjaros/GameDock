@@ -6,6 +6,8 @@ by the scan, so logging in here also authenticates the scan.
 
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import QUrl, Signal
 from PySide6.QtWidgets import (
     QDialog,
@@ -24,6 +26,20 @@ from ..browser import _EXTRACT_JS
 from .icons import icon
 from .theme import COLORS
 from .widgets import IconButton
+
+
+class _SafePage(QWebEnginePage):
+    """Page used by the visible browser: block native pop-up windows."""
+
+    def createWindow(self, _window_type):  # noqa: N802 (Qt API)
+        return None
+
+
+class _SafeView(QWebEngineView):
+    """View used by the visible browser: never spawn extra native windows."""
+
+    def createWindow(self, _window_type):  # noqa: N802 (Qt API)
+        return None
 
 
 class BrowserWindow(QDialog):
@@ -77,9 +93,10 @@ class BrowserWindow(QDialog):
         bar_layout.addWidget(close_button)
         outer.addWidget(bar)
 
-        self.view = QWebEngineView(self)
+        self.view = _SafeView(self)
         profile = resolver.ensure_profile()
-        self.view.setPage(QWebEnginePage(profile, self.view))
+        self.view.setPage(_SafePage(profile, self.view))
+        self._popup_last = 0.0
         try:
             self.view.page().newWindowRequested.connect(self._new_window)
         except Exception:
@@ -147,13 +164,20 @@ class BrowserWindow(QDialog):
         self.forward.setEnabled(self.view.history().canGoForward())
 
     def _new_window(self, request) -> None:
+        now = time.monotonic()
+        if now - self._popup_last < 0.5:
+            return
         try:
-            request.openIn(self.view.page())
+            url = request.requestedUrl().toString()
         except Exception:
-            try:
-                self.view.load(request.requestedUrl())
-            except Exception:
-                pass
+            return
+        if not url.lower().startswith(("http://", "https://", "magnet:")):
+            return
+        self._popup_last = now
+        try:
+            self.view.load(QUrl(url))
+        except Exception:
+            pass
 
     def _load_finished(self, ok: bool) -> None:
         if ok:

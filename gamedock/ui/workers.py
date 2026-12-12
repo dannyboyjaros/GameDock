@@ -161,7 +161,11 @@ class CoverLoader(QObject):
                 url = self._art.find(title, platform, source_url) or ""
             except Exception as exc:
                 log.debug("Cover lookup failed for %s: %s", title, exc)
-        self._title_signals.found.emit(key, url)
+        try:
+            self._title_signals.found.emit(key, url)
+        except RuntimeError:
+            # The window was closed while the lookup was running.
+            pass
 
     def _on_title_found(self, key: str, url: str) -> None:
         self._title_inflight.discard(key)
@@ -175,12 +179,13 @@ class CoverLoader(QObject):
     def _download(self, url: str) -> None:
         try:
             response = self._http.get(thumbnail_url(url), headers={"Accept": "image/*,*/*;q=0.8"})
-            if response.ok and len(response.content) > 500:
-                self._signals.loaded.emit(url, response.content)
-            else:
-                self._signals.loaded.emit(url, b"")
+            payload = response.content if response.ok and len(response.content) > 500 else b""
         except Exception:
-            self._signals.loaded.emit(url, b"")
+            payload = b""
+        try:
+            self._signals.loaded.emit(url, payload)
+        except RuntimeError:
+            pass
 
     def _on_loaded(self, url: str, data: bytes) -> None:
         self._inflight.discard(url)

@@ -29,12 +29,12 @@ class X1337(Plugin):
 
     def search(self, ctx, query, platform=None, page=1):
         query = (query or "").strip()
-        if not query:
-            return []
         last_error = ""
         for base in _BASES:
+            url = (f"{base}/search/{quote(query)}/{max(1, int(page or 1))}/"
+                   if query else f"{base}/popular-games")
             try:
-                response = ctx.http.get(f"{base}/search/{quote(query)}/{max(1, int(page or 1))}/")
+                response = ctx.http.get(url)
             except Exception as exc:
                 last_error = str(exc)
                 continue

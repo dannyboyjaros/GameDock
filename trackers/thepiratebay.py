@@ -39,9 +39,11 @@ class PirateBay(Plugin):
     color = "#22c55e"
 
     def search(self, ctx, query, platform=None, page=1):
-        if not query.strip():
-            return []
-        url = f"https://apibay.org/q.php?q={urllib.parse.quote_plus(query)}&cat=400"
+        query = (query or "").strip()
+        if query:
+            url = f"https://apibay.org/q.php?q={urllib.parse.quote_plus(query)}&cat=400"
+        else:
+            url = "https://apibay.org/precompiled/data_top100_400.json"
         response = ctx.http.get(url)
         try:
             data = response.json()

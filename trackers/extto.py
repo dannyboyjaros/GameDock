@@ -36,9 +36,9 @@ class Extto(Plugin):
     def search(self, ctx, query, platform=None, page=1):
         page = max(1, int(page or 1))
         if query.strip():
-            url = f"{self.base_url}/search?q={quote_plus(query)}&page={page}"
+            url = f"{self.base_url}/browse/?q={quote_plus(query)}&filter=c=Games&page={page}"
         else:
-            url = f"{self.base_url}/browse/?page={page}"
+            url = f"{self.base_url}/browse/?filter=c=Games&page={page}"
         response = ctx.http.get(url)
         page_obj = Page(response.text, response.url)
         magnets = []

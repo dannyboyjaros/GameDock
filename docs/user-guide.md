@@ -178,7 +178,8 @@ search is instant. You can disable the lookup in **Settings → Search & network
 
 Click **Torrents** above Discover to switch the sidebar to the tracker plugins.
 Search results are torrents; open one and press **Send** to hand the magnet to
-the configured **Torrent manager**.
+the configured **Torrent manager**. The **All**/latest page is limited to each
+tracker's **Games** category, so movie, TV and adult categories are excluded.
 
 - **EXT Torrent** returns magnet links directly.
 - **The Pirate Bay** uses the public APIBay index.
