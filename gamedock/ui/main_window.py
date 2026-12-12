@@ -6,7 +6,7 @@ import logging
 import time
 from datetime import datetime
 
-from PySide6.QtCore import QByteArray, QPoint, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QPoint, QThreadPool, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -51,7 +51,7 @@ from .widgets import (
     IconButton,
     SkeletonCard,
     Switch,
-    ToastHost,
+    destroy_widget,
 )
 from .workers import DetailsController, SearchController, SendController, SimpleTask, cover_loader
 
@@ -162,6 +162,8 @@ class MainWindow(QMainWindow):
         self._has_more = True
         self._page_new = 0
         self._browser_window = None
+        self._pending_send = None
+        self._pending_manager = ""
         self._search_errors: dict[str, str] = {}
         self._jd_task = SimpleTask(self)
         self._jd_task.done.connect(self._apply_dm_status)
@@ -175,6 +177,10 @@ class MainWindow(QMainWindow):
         self._platform_timer.setSingleShot(True)
         self._platform_timer.setInterval(140)
         self._platform_timer.timeout.connect(self._run_search)
+        self._source_timer = QTimer(self)
+        self._source_timer.setSingleShot(True)
+        self._source_timer.setInterval(350)
+        self._source_timer.timeout.connect(lambda: self._run_search(force=True, use_cache=False))
         self._ui_timer = QTimer(self)
         self._ui_timer.setSingleShot(True)
         self._ui_timer.setInterval(16)
@@ -204,8 +210,9 @@ class MainWindow(QMainWindow):
         central_layout.addWidget(content_wrap, 1)
         self.setCentralWidget(central)
 
-        self.toasts = ToastHost(self)
-        self.toasts.hide()
+        self._notice_timer = QTimer(self)
+        self._notice_timer.setSingleShot(True)
+        self._notice_timer.timeout.connect(self._clear_notice)
 
         self._wire_panel()
         self._wire_search()
@@ -219,7 +226,6 @@ class MainWindow(QMainWindow):
             self._shortcut(f"Ctrl+{index + 1}", lambda i=index: self._switch_view(i))
 
         QTimer.singleShot(150, self._initial_load)
-        QTimer.singleShot(400, self.check_jd_status)
 
     # --------------------------------------------------------------- building
     def _build_sidebar(self) -> QWidget:
@@ -402,6 +408,7 @@ class MainWindow(QMainWindow):
         pills_row.setSpacing(6)
         self.platform_group = QButtonGroup(self)
         self.platform_group.setExclusive(True)
+        self._platform_buttons = {}
         for platform in PLATFORM_FILTERS:
             button = QPushButton(platform)
             button.setProperty("variant", "pill")
@@ -410,6 +417,7 @@ class MainWindow(QMainWindow):
             button.setChecked(platform == self._current_platform)
             button.clicked.connect(lambda _=False, value=platform: self._set_platform(value))
             self.platform_group.addButton(button)
+            self._platform_buttons[platform] = button
             pills_row.addWidget(button)
         pills_row.addStretch(1)
         self.retry_failed_button = QPushButton("Retry failed")
@@ -469,6 +477,9 @@ class MainWindow(QMainWindow):
         self.status_text = QLabel("Ready")
         self.status_text.setStyleSheet(f"color: {COLORS.faint}; font-size: 10.5px;")
         status_layout.addWidget(self.status_text)
+        self.notice_label = QLabel("")
+        self.notice_label.setStyleSheet(f"color: {COLORS.muted}; font-size: 10.5px;")
+        status_layout.addWidget(self.notice_label)
         status_layout.addStretch(1)
         self.hint_label = QLabel("Ctrl+K search   ·   Esc close panel   ·   Ctrl+1…5 views")
         self.hint_label.setStyleSheet(f"color: {COLORS.faint}; font-size: 10px;")
@@ -565,11 +576,12 @@ class MainWindow(QMainWindow):
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(450)
-        self._debounce.timeout.connect(self._run_search)
+        self._debounce.timeout.connect(self._on_query_debounced)
         self.search_field.textChanged.connect(lambda _text: self._debounce.start())
         self.search_field.returnPressed.connect(self._run_search_now)
 
-        self._search_history: list[str] = list(self.config.get("ui.search_history", []) or [])
+        history = self.config.get("ui.search_history", []) or []
+        self._search_history = [str(item) for item in history if isinstance(item, str)][:12]
         self._set_search_completer()
         self._rebuild_sources()
 
@@ -610,6 +622,11 @@ class MainWindow(QMainWindow):
         try:
             self.config.set("ui.geometry", bytes(self.saveGeometry().toBase64()).decode("ascii"))
             self.config.save()
+            self._debounce.stop()
+            self._platform_timer.stop()
+            self._source_timer.stop()
+            self._ui_timer.stop()
+            QThreadPool.globalInstance().clear()
             self.browser.stop()
             if self._browser_window is not None:
                 self._browser_window.close()
@@ -630,7 +647,7 @@ class MainWindow(QMainWindow):
                 item = layout.takeAt(0)
                 widget = item.widget()
                 if widget:
-                    widget.deleteLater()
+                    destroy_widget(widget)
             for loaded in items:
                 enabled = self.config.plugin_enabled(loaded.id)
                 row = SourceRow(loaded, enabled, True)
@@ -668,7 +685,7 @@ class MainWindow(QMainWindow):
         self.config.save()
         self._result_cache.clear()
         self._refresh_mode_labels()
-        self._run_search(force=True, use_cache=False)
+        self._source_timer.start()
 
     def _reload_sources(self) -> None:
         self._result_cache.clear()
@@ -687,6 +704,13 @@ class MainWindow(QMainWindow):
         self._debounce.stop()
         self._run_search(force=True)
 
+    def _on_query_debounced(self) -> None:
+        # One-letter queries would query every source for noise; wait until the
+        # user typed a real word (Enter still searches immediately).
+        if len(self.search_field.text().strip()) == 1:
+            return
+        self._run_search()
+
     def _set_search_completer(self) -> None:
         completer = QCompleter(self._search_history, self)
         completer.setCaseSensitivity(Qt.CaseInsensitive)
@@ -698,6 +722,8 @@ class MainWindow(QMainWindow):
     def _remember_query(self, query: str) -> None:
         query = (query or "").strip()
         if len(query) < 2:
+            return
+        if self._search_history and self._search_history[0].lower() == query.lower():
             return
         history = [item for item in self._search_history if item.lower() != query.lower()]
         history.insert(0, query)
@@ -737,14 +763,31 @@ class MainWindow(QMainWindow):
                 -self._relevance_score(item[1].result),
                 item[1].result.title.lower(),
             ))
-        for card in self._cards.values():
-            self.grid_layout.removeWidget(card)
-        for _url, card in items:
-            self.grid_layout.addWidget(card)
+        desired = [card for _url, card in items]
+        current = [
+            self.grid_layout.itemAt(index).widget()
+            for index in range(self.grid_layout.count())
+        ]
+        if current == desired:
+            # Cards already appear in the requested order; re-adding them all
+            # would rebuild the whole layout for nothing.
+            return
+        self.grid_widget.setUpdatesEnabled(False)
+        try:
+            for card in self._cards.values():
+                self.grid_layout.removeWidget(card)
+            for card in desired:
+                self.grid_layout.addWidget(card)
+        finally:
+            self.grid_widget.setUpdatesEnabled(True)
         self.grid_layout.invalidate()
 
     def _set_platform(self, platform: str) -> None:
+        platform = (platform or "All").strip() or "All"
         self._current_platform = platform
+        button = getattr(self, "_platform_buttons", {}).get(platform)
+        if button is not None and not button.isChecked():
+            button.setChecked(True)
         self.config.set("ui.last_platform", platform)
         self.config.save()
         self._apply_platform_filter()
@@ -785,9 +828,12 @@ class MainWindow(QMainWindow):
         ]
 
     def _run_search(self, force: bool = False, use_cache: bool = True) -> None:
+        self._platform_timer.stop()
+        self._source_timer.stop()
         query = self.search_field.text().strip()
         platform = None if self._current_platform == "All" else self._current_platform
-        if not force and query == self._last_query and platform == self._last_platform:
+        if (not force and query.casefold() == str(self._last_query).casefold()
+                and platform == self._last_platform):
             return
         key = (self._mode, query, platform or "")
         self._last_query = query
@@ -826,6 +872,7 @@ class MainWindow(QMainWindow):
         if use_cache and cached and time.time() - cached[0] < 180:
             self.progress.hide()
             self._source_counts = {}
+            self._current_results = {}
             for plugin_id, results in cached[1].items():
                 self._on_plugin_results(plugin_id, results)
             self._on_search_finished(sum(len(items) for items in cached[1].values()))
@@ -845,14 +892,12 @@ class MainWindow(QMainWindow):
         self._search_finished_total = None
         self._current_results = {}
         for card in self._cards.values():
-            card.setParent(None)
-            card.deleteLater()
+            destroy_widget(card)
         self._cards.clear()
         self._visible_urls.clear()
         for skeleton in self._skeletons:
             skeleton.stop()
-            skeleton.setParent(None)
-            skeleton.deleteLater()
+            destroy_widget(skeleton)
         self._skeletons.clear()
 
     def _refresh_source_status(self) -> None:
@@ -877,7 +922,10 @@ class MainWindow(QMainWindow):
 
     def _on_plugin_results(self, plugin_id: str, results: list[SearchResult]) -> None:
         self._remove_skeleton()
-        self._current_results[plugin_id] = list(results)
+        if self._loading_more:
+            self._current_results.setdefault(plugin_id, []).extend(results)
+        else:
+            self._current_results[plugin_id] = list(results)
         queued = 0
         for result in results:
             if not result.url or result.url in self._cards or result.url in self._pending_urls:
@@ -886,7 +934,7 @@ class MainWindow(QMainWindow):
             self._pending_urls.add(result.url)
             queued += 1
         self._source_counts[plugin_id] = (
-            self._source_counts.get(plugin_id, 0) + queued if self._loading_more else queued
+            (self._source_counts.get(plugin_id) or 0) + queued if self._loading_more else queued
         )
         if self._loading_more:
             self._page_new += queued
@@ -938,15 +986,12 @@ class MainWindow(QMainWindow):
         if not self._loading_more:
             self._source_counts[plugin_id] = 0
         self._refresh_source_status()
-        short = message.splitlines()[-1][:160]
-        self._toast(f"{self.registry.plugins[plugin_id].plugin.name}: {short}", "warning")
 
     def _remove_skeleton(self) -> None:
         if self._skeletons:
             skeleton = self._skeletons.pop()
             skeleton.stop()
-            skeleton.setParent(None)
-            skeleton.deleteLater()
+            destroy_widget(skeleton)
 
     def _on_search_finished(self, total: int) -> None:
         if self._pending_results:
@@ -973,13 +1018,13 @@ class MainWindow(QMainWindow):
                 self._has_more = True
                 self.load_more_box.show()
                 self.status_text.setText(f"Page {self._page} · {len(self._cards)} result(s)")
+            self._store_results_cache()
             return
 
         self.progress.hide()
         for skeleton in self._skeletons:
             skeleton.stop()
-            skeleton.setParent(None)
-            skeleton.deleteLater()
+            destroy_widget(skeleton)
         self._skeletons.clear()
         self._apply_sort()
         self._apply_platform_filter()
@@ -1000,14 +1045,18 @@ class MainWindow(QMainWindow):
         self.load_more_box.setVisible(bool(self._cards))
         if not self._cards:
             self._show_empty("No results", "Try another spelling, a shorter title, or enable more sources.")
-        if self._current_results:
-            key = (self._mode, self._active_query, self._last_platform or "")
-            self._result_cache[key] = (time.time(), {
-                plugin_id: list(results) for plugin_id, results in self._current_results.items()
-            })
-            if len(self._result_cache) > 12:
-                oldest = min(self._result_cache, key=lambda item: self._result_cache[item][0])
-                self._result_cache.pop(oldest, None)
+        self._store_results_cache()
+
+    def _store_results_cache(self) -> None:
+        if not self._current_results:
+            return
+        key = (self._mode, self._active_query, self._last_platform or "")
+        self._result_cache[key] = (time.time(), {
+            plugin_id: list(results) for plugin_id, results in self._current_results.items()
+        })
+        if len(self._result_cache) > 12:
+            oldest = min(self._result_cache, key=lambda item: self._result_cache[item][0])
+            self._result_cache.pop(oldest, None)
 
     # --------------------------------------------------------------- pagination
     def _load_more(self) -> None:
@@ -1047,20 +1096,32 @@ class MainWindow(QMainWindow):
     def _apply_platform_filter(self) -> None:
         platform = self._current_platform
         visible = 0
-        for url, card in self._cards.items():
-            card_platform = card.result.platform
-            show = platform == "All" or card_platform is None or card_platform == platform
-            card.setVisible(show)
-            if show:
-                visible += 1
+        self.grid_widget.setUpdatesEnabled(False)
+        try:
+            for url, card in self._cards.items():
+                card_platform = card.result.platform
+                show = platform == "All" or card_platform is None or card_platform == platform
+                card.setVisible(show)
+                if show:
+                    visible += 1
+        finally:
+            self.grid_widget.setUpdatesEnabled(True)
         self._visible_urls = {
             url for url, card in self._cards.items()
             if not card.isHidden()
         }
         self.count_label.setText(f"{visible} result(s)" if visible else "")
-        if not visible and self._cards:
+        if visible:
+            if self.empty.isVisible():
+                self.empty.hide()
+        elif self._cards:
+            label = platform if platform != "All" else "matching"
+            self.empty.set_content(
+                f"No {label} games here",
+                "Switch the platform filter to All or pick another platform.",
+            )
             self.empty.setVisible(True)
-        self.empty.raise_()
+            self.empty.raise_()
 
     # ------------------------------------------------------------------ details
     def _open_details(self, result: SearchResult) -> None:
@@ -1151,6 +1212,9 @@ class MainWindow(QMainWindow):
     def _start_scan(self, details: GameDetails, urls: list[str]) -> None:
         if not urls:
             return
+        if details.source_url.rstrip("/") != self._selected_url.rstrip("/"):
+            # The user selected another game between scheduling and running.
+            return
         if self.browser.busy:
             self._toast("A browser scan is already running", "warning")
             return
@@ -1193,7 +1257,7 @@ class MainWindow(QMainWindow):
 
         url = str(payload.get("url") or "")
         text = str(payload.get("text") or "")
-        anchors = payload.get("anchors") or []
+        anchors = (payload.get("anchors") or [])[:800]
         markup = "".join(
             f'<a href="{html_module.escape(str(a.get("href") or ""), quote=True)}">'
             f'{html_module.escape(str(a.get("text") or ""))}</a>'
@@ -1248,10 +1312,19 @@ class MainWindow(QMainWindow):
         self.send_controller.send(details.title, urls, passwords, details.source_url)
 
     def _on_sent(self, result) -> None:
+        if not getattr(result, "ok", True):
+            self._pending_send = None
+            self._pending_manager = ""
+            self.detail.send_finished(False)
+            self.status_text.setText(result.message or "Send failed")
+            detail = f": {result.detail}" if getattr(result, "detail", "") else ""
+            self._toast(f"{result.message or 'Send failed'}{detail}", "error")
+            return
         self.detail.send_finished(True)
         self.status_text.setText(result.message)
-        if result.mode == "clipboard":
+        if result.copy_text:
             QApplication.clipboard().setText(result.copy_text)
+        if result.mode == "clipboard":
             self._toast(result.message or "Links copied to clipboard", "warning")
         else:
             self._toast(result.message, "success")
@@ -1272,6 +1345,8 @@ class MainWindow(QMainWindow):
         self.check_jd_status()
 
     def _on_send_failed(self, message: str) -> None:
+        self._pending_send = None
+        self._pending_manager = ""
         self.detail.send_finished(False)
         self.status_text.setText("Send failed")
         self._toast(f"Send failed: {message}", "error")
@@ -1315,12 +1390,12 @@ class MainWindow(QMainWindow):
             is_torrent_url(link.url) or link.kind in ("torrent", "magnet")
             for link in details.links
         ))
-        name = self.torrents.label if has_torrent else self.downloaders.selected_name
+        name = self.torrents.short_label if has_torrent else self.downloaders.selected_name
         self.detail.set_downloader(name)
 
     def _on_torrent_changed(self) -> None:
         self._update_send_label()
-        self._toast(f"Torrent manager: {self.torrents.label}", "info")
+        self._toast(f"Torrent manager: {self.torrents.short_label}", "info")
 
     # -------------------------------------------------------------------- views
     def _switch_view(self, index: int) -> None:
@@ -1339,7 +1414,8 @@ class MainWindow(QMainWindow):
     def _on_settings_changed(self) -> None:
         cover_loader().set_enabled(bool(self.config.get("network.fetch_covers", True)))
         self.check_jd_status()
-        self._run_search(force=True)
+        self._result_cache.clear()
+        self._run_search(force=True, use_cache=False)
 
     def _on_theme_changed(self, color: str) -> None:
         apply_theme(QApplication.instance(), color)
@@ -1347,14 +1423,27 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------------------------- misc
     def _toast(self, message: str, kind: str = "info") -> None:
+        """Show a short, inline status message — never a floating window."""
+        log.info("%s", message)
+        if not hasattr(self, "notice_label"):
+            return
+        color = {
+            "success": COLORS.success,
+            "warning": COLORS.warning,
+            "error": COLORS.danger,
+        }.get(kind, COLORS.muted)
         try:
-            self.toasts.show_message(message, kind)
-        except Exception:
-            log.info("%s", message)
+            self.notice_label.setStyleSheet(f"color: {color}; font-size: 10.5px;")
+            self.notice_label.setText(str(message).splitlines()[-1][:160])
+            self._notice_timer.start(6000)
+        except RuntimeError:
+            pass
+
+    def _clear_notice(self) -> None:
+        try:
+            self.notice_label.setText("")
+        except RuntimeError:
+            pass
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        try:
-            self.toasts._reposition()
-        except Exception:
-            pass

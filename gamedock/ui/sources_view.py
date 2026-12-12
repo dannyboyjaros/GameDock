@@ -27,7 +27,7 @@ from ..paths import PLUGIN_DIR, TRACKER_DIR, bundle_root, open_in_file_manager
 from ..plugins import PluginRegistry, create_template
 from .icons import icon, pixmap
 from .theme import COLORS
-from .widgets import Badge, Divider, ElidedLabel, Switch
+from .widgets import Badge, Divider, ElidedLabel, Switch, destroy_widget
 
 log = logging.getLogger(__name__)
 
@@ -248,7 +248,7 @@ class SourcesView(QWidget):
             item = self.cards_box.takeAt(0)
             widget = item.widget()
             if widget:
-                widget.deleteLater()
+                destroy_widget(widget)
         for loaded in (self.registry.trackers() if self.kind == "tracker" else self.registry.web()):
             enabled = self.config.plugin_enabled(loaded.id)
             card = PluginCard(loaded, enabled)

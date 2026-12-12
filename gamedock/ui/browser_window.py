@@ -174,7 +174,7 @@ class BrowserWindow(QDialog):
         self.page_scanned.emit({
             "url": data.get("href") or self.view.url().toString(),
             "text": data.get("text") or "",
-            "anchors": data.get("anchors") or [],
+            "anchors": (data.get("anchors") or [])[:800],
         })
         self.status.setText("Captured the visible page — check the details panel.")
 

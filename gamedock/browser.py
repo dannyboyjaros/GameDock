@@ -359,6 +359,7 @@ class BrowserResolver(QObject):
     def _clear_timers(self) -> None:
         for timer in self._timers:
             timer.stop()
+            timer.deleteLater()
         self._timers.clear()
 
     def _schedule(self, ms: int, callback) -> None:

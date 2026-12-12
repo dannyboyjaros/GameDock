@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
@@ -217,7 +219,8 @@ def _draw(name: str, painter: QPainter) -> None:
         p.drawLine(QPointF(10.5, 13.5), QPointF(13.5, 10.5))
 
 
-def pixmap(name: str, color: str | QColor = COLORS.muted, size: int = 18) -> QPixmap:
+@lru_cache(maxsize=256)
+def _pixmap_cached(name: str, color: str, size: int) -> QPixmap:
     scale = 3
     pm = QPixmap(size * scale, size * scale)
     pm.setDevicePixelRatio(scale)
@@ -236,10 +239,20 @@ def pixmap(name: str, color: str | QColor = COLORS.muted, size: int = 18) -> QPi
     return pm
 
 
+def pixmap(name: str, color: str | QColor = COLORS.muted, size: int = 18) -> QPixmap:
+    """Render a themed vector icon (cached by glyph, colour and size)."""
+    try:
+        color_name = QColor(color).name(QColor.HexArgb)
+    except Exception:
+        color_name = str(color)
+    return _pixmap_cached(name, color_name, int(size))
+
+
 def icon(name: str, color: str | QColor = COLORS.muted, size: int = 18) -> QIcon:
     return QIcon(pixmap(name, color, size))
 
 
+@lru_cache(maxsize=32)
 def _app_pixmap(size: int) -> QPixmap:
     from PySide6.QtGui import QLinearGradient, QBrush
 
@@ -297,6 +310,7 @@ def _draw_glyph(painter: QPainter, size: int, offset: QPointF) -> None:
         painter.drawLine(QPointF(41, 96) + offset, QPointF(87, 96) + offset)
 
 
+@lru_cache(maxsize=4)
 def app_icon() -> QIcon:
     icon_set = QIcon()
     for size in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256):

@@ -72,6 +72,18 @@ class TorrentManager:
             return self.downloaders.selected_name
         return MODE_LABELS[self.mode]
 
+    @property
+    def short_label(self) -> str:
+        """Compact name for buttons and status lines."""
+        if self.mode == "download_manager":
+            return self.downloaders.selected_name
+        return {
+            "magnet": "default torrent app",
+            "qbittorrent": "qBittorrent",
+            "transmission": "Transmission",
+            "deluge": "Deluge",
+        }.get(self.mode, MODE_LABELS[self.mode])
+
     def _password(self, section: str) -> str:
         raw = str(self.config.get(f"torrent.{section}.password_enc", "") or "")
         return SecretStore.unprotect(raw) if raw else ""

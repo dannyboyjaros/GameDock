@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections import OrderedDict
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QPixmap
 
 from ..artwork import ArtworkFinder, thumbnail_url
+from ..models import GameDetails, SearchResult
 from ..net import HttpClient
 from ..paths import COVER_CACHE_DIR
 from ..plugins import PluginRegistry
@@ -32,10 +34,12 @@ class Worker(QRunnable):
         self.fn = fn
         self.args = args
         self.kwargs = kwargs
-        self.signals = WorkerSignals(QCoreApplication.instance())
+        # No QObject parent here: parenting every signals object to the
+        # application would keep thousands of them alive for the whole
+        # session.  ``_active_workers`` keeps this object alive until the
+        # queued result is delivered.
+        self.signals = WorkerSignals()
         self.setAutoDelete(True)
-        # Keep a Python reference alive until after the queued signals fire.
-        # Without this the QRunnable can be garbage collected mid-flight.
         _active_workers.append(self)
         if len(_active_workers) > 400:
             del _active_workers[:100]
@@ -81,7 +85,8 @@ class CoverLoader(QObject):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         COVER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        self._memory: dict[str, QPixmap] = {}
+        self._memory: OrderedDict[str, QPixmap] = OrderedDict()
+        self._memory_bytes = 0
         self._pending: dict[str, list[Callable]] = {}
         self._inflight: set[str] = set()
         self._failed: set[str] = set()
@@ -99,6 +104,26 @@ class CoverLoader(QObject):
         self._pool.setMaxThreadCount(8)
         self._lookup_pool = QThreadPool(self)
         self._lookup_pool.setMaxThreadCount(3)
+        self._prune_disk_cache()
+
+    @staticmethod
+    def _prune_disk_cache(keep: int = 600) -> None:
+        """Keep the cover cache from growing forever across sessions."""
+        try:
+            files = [
+                (path.stat().st_mtime, path)
+                for path in COVER_CACHE_DIR.glob("*.img")
+            ]
+            if len(files) <= keep:
+                return
+            files.sort()
+            for _stamp, path in files[: len(files) - keep]:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+        except Exception:
+            pass
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = bool(enabled)
@@ -113,14 +138,38 @@ class CoverLoader(QObject):
             return None
         pixmap = self._memory.get(url)
         if pixmap is not None:
+            self._memory.move_to_end(url)
             return pixmap
         path = self._path(url)
         if path.exists() and path.stat().st_size > 400:
             candidate = QPixmap(str(path))
             if not candidate.isNull():
-                self._memory[url] = candidate
+                candidate = self._prepare(candidate)
+                self._remember(url, candidate)
                 return candidate
         return None
+
+    @staticmethod
+    def _prepare(pixmap: QPixmap) -> QPixmap:
+        """Downscale oversized art once instead of on every repaint."""
+        if pixmap.width() > 700:
+            return pixmap.scaled(
+                700, 1050, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+        return pixmap
+
+    def _remember(self, url: str, pixmap: QPixmap) -> None:
+        previous = self._memory.pop(url, None)
+        if previous is not None:
+            self._memory_bytes -= previous.width() * previous.height() * 4
+        self._memory[url] = pixmap
+        self._memory.move_to_end(url)
+        self._memory_bytes += pixmap.width() * pixmap.height() * 4
+        while self._memory and (
+            len(self._memory) > 320 or self._memory_bytes > 96_000_000
+        ):
+            evicted_url, evicted = self._memory.popitem(last=False)
+            self._memory_bytes -= evicted.width() * evicted.height() * 4
 
     def request(self, url: str, callback: Callable[[str, QPixmap], None]) -> None:
         if not url:
@@ -128,6 +177,8 @@ class CoverLoader(QObject):
         pixmap = self.cached(url)
         if pixmap is not None:
             callback(url, pixmap)
+            return
+        if not self.enabled:
             return
         if url in self._failed:
             return
@@ -171,6 +222,8 @@ class CoverLoader(QObject):
         self._title_inflight.discard(key)
         callbacks = self._title_pending.pop(key, [])
         self._title_urls[key] = url or None
+        if len(self._title_urls) > 2000:
+            self._title_urls.pop(next(iter(self._title_urls)), None)
         if not url:
             return
         for callback in callbacks:
@@ -192,12 +245,17 @@ class CoverLoader(QObject):
         callbacks = self._pending.pop(url, [])
         if not data:
             self._failed.add(url)
+            if len(self._failed) > 1000:
+                self._failed.clear()
             return
         pixmap = QPixmap()
         if not pixmap.loadFromData(data):
             self._failed.add(url)
+            if len(self._failed) > 1000:
+                self._failed.clear()
             return
-        self._memory[url] = pixmap
+        pixmap = self._prepare(pixmap)
+        self._remember(url, pixmap)
         try:
             self._path(url).write_bytes(data)
         except Exception:
@@ -249,7 +307,12 @@ class SearchController(QObject):
         self._query = query
         self._platform = platform
         self._page = page
-        self._max_results = int((self.config_data.get("network") or {}).get("max_results", 24))
+        try:
+            self._max_results = max(1, min(200, int(
+                (self.config_data.get("network") or {}).get("max_results", 24)
+            )))
+        except (TypeError, ValueError):
+            self._max_results = 24
         if not plugin_ids:
             self.finished.emit(0)
             return
@@ -299,12 +362,13 @@ class SearchController(QObject):
                 results = plugin.latest(ctx, platform, page)
         except Exception as exc:
             raise RuntimeError(f"{exc.__class__.__name__}: {exc}") from exc
+        results = [item for item in (results or []) if isinstance(item, SearchResult)]
         if query.strip():
             results = [
                 result for result in results
                 if result_matches_query(result.title, result.url, query)
             ]
-        results = list(results or [])[:max_results]
+        results = results[:max_results]
         for result in results:
             result.source_name = plugin.name
             if not result.plugin_id:
@@ -352,14 +416,17 @@ class DetailsController(QObject):
         worker = Worker(self._run, plugin_id, result)
         worker.signals.finished.connect(lambda data, gen=generation: self._done(data, gen))
         worker.signals.failed.connect(lambda msg, gen=generation: self._fail(msg, gen))
-        QThreadPool.globalInstance().start(worker)
+        QThreadPool.globalInstance().start(worker, 50)
 
     def _run(self, plugin_id: str, result):
         plugin = self.registry.get(plugin_id)
         if plugin is None:
             raise RuntimeError(f"Plugin '{plugin_id}' is not loaded")
         ctx = self.registry.make_context(plugin_id, self.http, self.config_data)
-        return plugin.details(ctx, result)
+        details = plugin.details(ctx, result)
+        if not isinstance(details, GameDetails):
+            raise RuntimeError(f"Plugin '{plugin_id}' returned no GameDetails")
+        return details
 
     def _done(self, details, generation: int) -> None:
         if generation == self._generation:
@@ -382,7 +449,7 @@ class SendController(QObject):
         worker = Worker(self.downloaders.send, package, urls, passwords, source_url)
         worker.signals.finished.connect(self.sent.emit)
         worker.signals.failed.connect(self.failed.emit)
-        QThreadPool.globalInstance().start(worker)
+        QThreadPool.globalInstance().start(worker, 100)
 
 
 class SimpleTask(QObject):

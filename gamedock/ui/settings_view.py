@@ -26,7 +26,7 @@ from ..paths import CACHE_DIR, CONFIG_DIR, open_in_file_manager
 from ..torrents import MODE_LABELS
 from .icons import icon
 from .theme import COLORS
-from .widgets import Divider, Dot, SectionCard, Switch
+from .widgets import Divider, Dot, SectionCard, Switch, destroy_widget
 from .workers import SimpleTask
 
 log = logging.getLogger(__name__)
@@ -87,6 +87,10 @@ class SettingsView(QWidget):
         self._torrent_task = SimpleTask(self)
         self._torrent_task.done.connect(self._on_torrent_test_done)
         self._torrent_task.failed.connect(self._on_torrent_test_failed)
+        self._cookie_task = SimpleTask(self)
+        self._cookie_task.done.connect(self._on_cookies_loaded)
+        self._cookie_task.failed.connect(self._on_cookies_failed)
+        self._cookie_profile_label = ""
         self._dm_loading = False
         self._dm_widgets: dict[str, object] = {}
         self._dm_field_defs = []
@@ -354,23 +358,46 @@ class SettingsView(QWidget):
         domains = [
             part.strip() for part in self.cookie_domains.text().split(",") if part.strip()
         ]
+        self._cookie_profile_label = profile.label
+        self.cookie_import_button.setEnabled(False)
+        self.cookie_import_button.setText("Importing…")
+        # Reading another browser's cookie database can take a moment; keep it
+        # off the UI thread and apply the cookies back on the UI thread.
+        self._cookie_task.run(import_cookies, profile, domains=domains or None)
+
+    def _on_cookies_loaded(self, payload) -> None:
+        self.cookie_import_button.setEnabled(self.browser is not None)
+        self.cookie_import_button.setText("Import cookies")
         try:
-            cookies, stats = import_cookies(profile, domains=domains or None)
+            cookies, stats = payload
+        except Exception:
+            self.notify.emit("Cookie import returned an unexpected result", "error")
+            return
+        label = self._cookie_profile_label or "browser"
+        if self.browser is None:
+            self.notify.emit("The embedded browser is unavailable", "warning")
+            return
+        try:
             applied = self.browser.apply_cookies(cookies)
         except Exception as exc:
             self.notify.emit(f"Cookie import failed: {exc}", "error")
             return
         if applied:
-            detail = f"{applied} cookie(s) from {profile.label}"
+            detail = f"{applied} cookie(s) from {label}"
             if stats.get("failed"):
                 detail += f" · {stats['failed']} protected/skipped"
             self.notify.emit(f"Imported {detail}", "success")
         else:
             self.notify.emit(
-                f"No cookies could be imported from {profile.label} "
+                f"No cookies could be imported from {label} "
                 f"({stats.get('failed', 0)} protected)",
                 "warning",
             )
+
+    def _on_cookies_failed(self, message: str) -> None:
+        self.cookie_import_button.setEnabled(self.browser is not None)
+        self.cookie_import_button.setText("Import cookies")
+        self.notify.emit(f"Cookie import failed: {message}", "error")
 
     def _clear_cookies(self) -> None:
         if self.browser is None:
@@ -446,13 +473,13 @@ class SettingsView(QWidget):
             item = self.dm_options_layout.takeAt(0)
             widget = item.widget()
             if widget:
-                widget.deleteLater()
+                destroy_widget(widget)
             layout = item.layout()
             if layout is not None:
                 while layout.count():
                     child = layout.takeAt(0)
                     if child.widget():
-                        child.widget().deleteLater()
+                        destroy_widget(child.widget())
 
     def _build_dm_fields(self) -> None:
         self._clear_dm_fields()
@@ -658,7 +685,7 @@ class SettingsView(QWidget):
             item = self.torrent_fields_layout.takeAt(0)
             widget = item.widget()
             if widget:
-                widget.deleteLater()
+                destroy_widget(widget)
         self._torrent_widgets = {}
         mode = str(self.torrent_combo.currentData() or "download_manager")
         if mode == "download_manager":

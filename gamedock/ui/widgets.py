@@ -29,7 +29,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -518,111 +517,6 @@ def _source_label(result: SearchResult) -> str:
     return names.get(result.plugin_id, result.plugin_id.replace("-", " ").title())
 
 
-# ----------------------------------------------------------------------- toast
-class Toast(QFrame):
-    closed = Signal(object)
-
-    def __init__(self, text: str, kind: str = "info", parent=None, action_text: str = "") -> None:
-        super().__init__(parent)
-        self.setObjectName("Toast")
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        colors = {
-            "info": COLORS.accent,
-            "success": COLORS.success,
-            "error": COLORS.danger,
-            "warning": COLORS.warning,
-        }
-        color = colors.get(kind, COLORS.accent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 10, 10, 10)
-        layout.setSpacing(9)
-
-        glyph = {"info": "info", "success": "check", "error": "alert", "warning": "alert"}.get(kind, "info")
-        icon_label = QLabel()
-        icon_label.setPixmap(pixmap(glyph, color, 16))
-        icon_label.setFixedSize(18, 18)
-        layout.addWidget(icon_label)
-
-        label = QLabel(text)
-        label.setWordWrap(True)
-        label.setMaximumWidth(360)
-        label.setStyleSheet(f"color: {COLORS.text}; font-size: 12px;")
-        layout.addWidget(label, 1)
-
-        if action_text:
-            button = QPushButton(action_text)
-            button.setProperty("variant", "ghost")
-            button.setCursor(Qt.PointingHandCursor)
-            layout.addWidget(button)
-
-        close = QPushButton()
-        close.setIcon(icon("close", COLORS.faint, 14))
-        close.setFixedSize(22, 22)
-        close.setProperty("variant", "ghost")
-        close.setCursor(Qt.PointingHandCursor)
-        close.clicked.connect(lambda: self.closed.emit(self))
-        layout.addWidget(close)
-
-        self._effect = QGraphicsOpacityEffect(self)
-        self.setGraphicsEffect(self._effect)
-        self._effect.setOpacity(0.0)
-        self._anim = QPropertyAnimation(self._effect, b"opacity", self)
-        self._anim.setDuration(180)
-        self._anim.setStartValue(0.0)
-        self._anim.setEndValue(1.0)
-        self._anim.start()
-
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self.dismiss)
-        self._timer.start(4600)
-
-    def dismiss(self) -> None:
-        self._timer.stop()
-        self._anim.stop()
-        self._anim.setStartValue(self._effect.opacity())
-        self._anim.setEndValue(0.0)
-        self._anim.finished.connect(lambda: self.closed.emit(self))
-        self._anim.start()
-
-
-class ToastHost(QWidget):
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
-        self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(8)
-        self._layout.addStretch(1)
-        self.setFixedWidth(430)
-        self.hide()
-
-    def show_message(self, text: str, kind: str = "info", action_text: str = "") -> None:
-        toast = Toast(text, kind, self, action_text)
-        toast.closed.connect(self._remove)
-        self._layout.addWidget(toast)
-        self.show()
-        self.raise_()
-        self._reposition()
-
-    def _remove(self, toast) -> None:
-        self._layout.removeWidget(toast)
-        toast.deleteLater()
-        QTimer.singleShot(60, self._reposition)
-        if self._layout.count() <= 1:
-            QTimer.singleShot(200, self.hide)
-
-    def _reposition(self) -> None:
-        parent = self.parentWidget()
-        if not parent:
-            return
-        panel = getattr(parent, "detail", None)
-        offset = panel.width() if panel is not None and panel.isVisible() else 0
-        self.adjustSize()
-        self.move(max(12, parent.width() - self.width() - 26 - offset),
-                  parent.height() - self.height() - 46)
-
-
 # ------------------------------------------------------------------- misc bits
 class ElidedLabel(QLabel):
     def __init__(self, text: str = "", parent=None) -> None:
@@ -698,6 +592,21 @@ class EmptyState(QWidget):
         self.body.setText(text)
         if glyph:
             self.icon_label.setPixmap(pixmap(glyph, COLORS.faint, 42))
+
+
+def destroy_widget(widget) -> None:
+    """Remove and delete a widget without flashing a stray top-level window.
+
+    Calling ``setParent(None)`` on a *visible* widget promotes it to a
+    temporary native window for one frame, which looks like a pop-up.  Hide
+    it first so the transition is invisible, then let Qt delete it.
+    """
+    try:
+        widget.hide()
+        widget.setParent(None)
+        widget.deleteLater()
+    except RuntimeError:
+        pass
 
 
 class SectionCard(QFrame):

@@ -86,10 +86,12 @@ class Response:
 
 
 class _Cache:
-    def __init__(self, ttl: float = 300, size: int = 192) -> None:
+    def __init__(self, ttl: float = 300, size: int = 192, max_bytes: int = 64_000_000) -> None:
         self.ttl = ttl
         self.size = size
+        self.max_bytes = max_bytes
         self._data: OrderedDict[str, tuple[float, Response]] = OrderedDict()
+        self._bytes = 0
         self._lock = threading.Lock()
 
     def get(self, key: str) -> Response | None:
@@ -100,20 +102,31 @@ class _Cache:
             stamp, response = item
             if time.time() - stamp > self.ttl:
                 self._data.pop(key, None)
+                self._bytes -= len(response.content)
                 return None
             self._data.move_to_end(key)
             return response
 
     def put(self, key: str, response: Response) -> None:
         with self._lock:
+            previous = self._data.pop(key, None)
+            if previous is not None:
+                self._bytes -= len(previous[1].content)
+            # A single huge page should not push everything else out of the
+            # cache; it is still returned to the caller, just not stored.
+            if len(response.content) > self.max_bytes // 4:
+                return
             self._data[key] = (time.time(), response)
             self._data.move_to_end(key)
-            while len(self._data) > self.size:
-                self._data.popitem(last=False)
+            self._bytes += len(response.content)
+            while len(self._data) > self.size or self._bytes > self.max_bytes:
+                _stamp, evicted = self._data.popitem(last=False)
+                self._bytes -= len(evicted.content)
 
     def clear(self) -> None:
         with self._lock:
             self._data.clear()
+            self._bytes = 0
 
 
 class HttpClient:

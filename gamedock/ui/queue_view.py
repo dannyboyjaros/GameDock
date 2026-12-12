@@ -39,6 +39,7 @@ _MODE_LABEL = {
     "qbittorrent": "qBittorrent",
     "transmission": "Transmission",
     "deluge": "Deluge",
+    "mixed": "Torrents + downloads",
 }
 
 
@@ -133,6 +134,8 @@ class QueueView(QWidget):
 
     def add(self, item: dict) -> None:
         self.items.append(item)
+        if len(self.items) > 500:
+            del self.items[:-400]
         save_queue(self.items)
         self.refresh()
 
@@ -143,8 +146,8 @@ class QueueView(QWidget):
         self.cleared.emit()
 
     def _open_row(self, row: int, _column: int) -> None:
-        subset = self.items[-100:]
-        index = len(self.items) - len(subset) + row
+        # Rows are shown newest-first, so table row 0 is the last item.
+        index = len(self.items) - 1 - row
         if 0 <= index < len(self.items):
             url = self.items[index].get("source_url")
             if url:

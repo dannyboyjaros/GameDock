@@ -27,7 +27,16 @@ from ..models import DownloadLink, GameDetails, SearchResult
 from ..sdk import guess_host
 from .icons import icon, pixmap
 from .theme import COLORS
-from .widgets import Badge, CoverLabel, Divider, ElidedLabel, IconButton, _platform_color, _source_label
+from .widgets import (
+    Badge,
+    CoverLabel,
+    Divider,
+    ElidedLabel,
+    IconButton,
+    _platform_color,
+    _source_label,
+    destroy_widget,
+)
 
 _KIND_META = {
     "direct": ("DIRECT", COLORS.success),
@@ -367,7 +376,13 @@ class DetailPanel(QFrame):
         self._rows = []
         self.title_label.setText(result.title)
         self.cover.set_title(result.title)
-        self.cover.set_source(result.cover, result.title, result.platform, result.url)
+        self.cover.set_source(
+            result.cover,
+            result.title,
+            result.platform,
+            result.url,
+            lookup_title=not bool((result.extra or {}).get("skip_art")),
+        )
         self._clear_badges()
         if result.platform:
             self.badges.addWidget(Badge(result.platform, _platform_color(result.platform)))
@@ -519,6 +534,7 @@ class DetailPanel(QFrame):
             self.scan_button.setEnabled(self._details is not None)
             if self._details is not None:
                 self.status_box.hide()
+            self._update_summary()
 
     def scan_urls(self) -> list[str]:
         if not self._details:
@@ -542,7 +558,7 @@ class DetailPanel(QFrame):
             item = self.badges.takeAt(0)
             widget = item.widget()
             if widget:
-                widget.deleteLater()
+                destroy_widget(widget)
 
     def _clear_links(self) -> None:
         self._rows = []
@@ -550,7 +566,7 @@ class DetailPanel(QFrame):
             item = self.links_container.takeAt(0)
             widget = item.widget()
             if widget:
-                widget.deleteLater()
+                destroy_widget(widget)
         self.empty_links.hide()
         self.links_title.setText("Links")
         self.mirror_hint.hide()
@@ -632,7 +648,7 @@ class DetailPanel(QFrame):
             item = self.password_rows.takeAt(0)
             widget = item.widget()
             if widget:
-                widget.deleteLater()
+                destroy_widget(widget)
         if not passwords:
             self.password_box.hide()
             return
@@ -781,7 +797,7 @@ class DetailPanel(QFrame):
         self.send_requested.emit(self._details, urls, self._details.passwords)
 
     def send_finished(self, ok: bool) -> None:
-        self.send_button.setEnabled(True)
+        self._update_summary()
         if not ok:
             return
 
@@ -838,7 +854,10 @@ class DetailPanel(QFrame):
     def _copy_links(self) -> None:
         if not self._details:
             return
-        urls = [row.link.url for row in self._rows if row.is_checked()]
+        urls = [
+            row.link.url for row in self._rows
+            if row.is_checked() and not row.isHidden()
+        ]
         text = "\n".join(urls)
         if self._details.passwords:
             text += "\n\nArchive password: " + " / ".join(self._details.passwords)

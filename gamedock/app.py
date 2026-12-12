@@ -22,6 +22,8 @@ from .plugins import PluginRegistry
 
 log = logging.getLogger("gamedock")
 
+_WINDOW_GUARD = None
+
 
 def _setup_logging(debug: bool = False) -> None:
     ensure_dirs()
@@ -76,6 +78,11 @@ def main(argv: list[str] | None = None) -> int:
     app.setDesktopFileName("gamedock")
     app.setStyle("Fusion")
 
+    from .ui.window_guard import NoStrayWindowGuard
+    global _WINDOW_GUARD
+    _WINDOW_GUARD = NoStrayWindowGuard(app)
+    app._window_guard = _WINDOW_GUARD
+
     from PySide6.QtCore import QThreadPool
     QThreadPool.globalInstance().setMaxThreadCount(max(10, (os.cpu_count() or 4) * 2))
 
@@ -83,8 +90,12 @@ def main(argv: list[str] | None = None) -> int:
     from .ui.theme import apply_theme
     apply_theme(app, str(config.get("ui.accent", "#7C6CFF")))
 
+    try:
+        timeout = float(config.get("network.timeout", 25) or 25)
+    except (TypeError, ValueError):
+        timeout = 25.0
     http = HttpClient(
-        timeout=float(config.get("network.timeout", 25)),
+        timeout=timeout,
         proxy=str(config.get("network.proxy") or "") or None,
     )
     registry = PluginRegistry()

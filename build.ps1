@@ -26,7 +26,7 @@ if (-not (Test-Path (Join-Path $dist "GameDock.exe"))) {
 
 if (-not $NoZip) {
     Write-Host "==> Creating portable zip" -ForegroundColor Cyan
-    $zip = Join-Path $root "dist\GameDock-1.0.0-portable.zip"
+    $zip = Join-Path $root "dist\GameDock-1.1.0-portable.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
     Compress-Archive -Path (Join-Path $dist "*") -DestinationPath $zip -CompressionLevel Optimal
     Write-Host "    $zip"

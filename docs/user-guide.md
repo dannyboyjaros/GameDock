@@ -54,6 +54,8 @@ template for writing your own site plugin.
 - If a source fails (Cloudflare, timeout, layout change), a **Retry failed**
   button appears next to the result count. It repeats the search; successful
   sources are fetched again too, so it also refreshes the grid.
+- Short confirmations and warnings appear in the status bar at the bottom of
+  the window. GameDock never opens floating notification or pop-up windows.
 
 ## Loading more results
 
@@ -284,7 +286,7 @@ removes the local list (it does not touch JDownloader).
 
 ## Windows app and installer
 
-If you use the pre-built version, run `GameDock-Setup-1.0.0.exe`. It installs
+If you use the pre-built version, run `GameDock-Setup-1.1.0.exe`. It installs
 per user (no administrator prompt) into `%LOCALAPPDATA%\Programs\GameDock` and
 adds Start Menu/desktop shortcuts. The portable ZIP contains the same app folder
 and can be unpacked anywhere.

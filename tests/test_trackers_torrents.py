@@ -76,8 +76,27 @@ class SendRouterTests(unittest.TestCase):
         self.assertTrue(is_torrent_url("https://x/file.torrent"))
         self.assertFalse(is_torrent_url("https://x/file.rar"))
 
+    def test_mixed_batch_is_split(self):
+        downloaders, torrents = _FakeDownloaders(), _FakeTorrents()
+        router = SendRouter(downloaders, torrents)
+        result = router.send("Game", ["magnet:?xt=urn:btih:abc", "https://host/file.rar"], [])
+        self.assertEqual(result.mode, "mixed")
+        self.assertTrue(result.ok)
+        self.assertEqual(torrents.calls, [["magnet:?xt=urn:btih:abc"]])
+        self.assertEqual(downloaders.calls, [["https://host/file.rar"]])
+
 
 class TorrentManagerTests(unittest.TestCase):
+    def test_short_labels_are_compact(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Config(Path(folder) / "config.json")
+            manager = TorrentManager(config, _FakeDownloaders())
+            self.assertEqual(manager.short_label, "JDownloader")
+            config.set("torrent.mode", "magnet")
+            self.assertEqual(manager.short_label, "default torrent app")
+            config.set("torrent.mode", "qbittorrent")
+            self.assertEqual(manager.short_label, "qBittorrent")
+
     def test_magnet_mode_opens_urls(self):
         with tempfile.TemporaryDirectory() as folder:
             config = Config(Path(folder) / "config.json")

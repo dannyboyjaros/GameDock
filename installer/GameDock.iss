@@ -3,7 +3,7 @@
 ; Then compile:              iscc installer\GameDock.iss
 
 #define MyAppName "GameDock"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "GameDock"
 #define MyAppURL "https://github.com/"
 #define MyAppExeName "GameDock.exe"

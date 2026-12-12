@@ -262,7 +262,8 @@ def load_queue() -> list[dict]:
     try:
         if QUEUE_FILE.exists():
             data = json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
+            if isinstance(data, list):
+                return [item for item in data if isinstance(item, dict)]
     except Exception as exc:
         log.warning("Could not read queue: %s", exc)
     return []

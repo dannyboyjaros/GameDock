@@ -96,7 +96,10 @@ class ArtworkFinder:
     def _save(self) -> None:
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps(self._cache, ensure_ascii=False)
+            # Serialize under the lock: lookups run on several threads and
+            # json.dumps() must not iterate a dict that another thread mutates.
+            with self._lock:
+                payload = json.dumps(self._cache, ensure_ascii=False)
             fd, tmp = tempfile.mkstemp(prefix="artwork-", suffix=".json", dir=str(self.cache_path.parent))
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(payload)
