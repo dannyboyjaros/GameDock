@@ -1,0 +1,7 @@
+# GameDock runtime dependencies
+# PySide6 6.8.x is pinned because newer releases no longer bundle Qt WebEngine
+# in the regular wheels, and the browser scan needs it.
+PySide6==6.8.3
+curl_cffi>=0.7.0
+cryptography>=41.0
+requests>=2.28

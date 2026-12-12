@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gamedock"
+version = "1.0.0"
+description = "Native desktop app that finds game download links and sends them to JDownloader"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "GameDock" }]
+keywords = ["jdownloader", "games", "downloads", "qt", "plugins"]
+dependencies = [
+    "PySide6==6.8.3",
+    "curl_cffi>=0.7.0",
+    "cryptography>=41.0",
+    "requests>=2.28",
+]
+
+[project.scripts]
+gamedock = "gamedock.app:main"
+
+[tool.setuptools]
+packages = ["gamedock", "gamedock.ui"]
+
+[tool.setuptools.package-data]
+gamedock = ["resources/*"]

@@ -1,0 +1,32 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# App data / logs
+*.log
+logs/
+
+# Test / QA artifacts
+_scratch_*.py
+_qa_*.py
+qa_*.png
+shot*.png
+.pytest_cache/
+.coverage
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini

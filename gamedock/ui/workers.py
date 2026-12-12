@@ -1,0 +1,367 @@
+"""Background workers: searches, details, sending to JDownloader, cover images."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QThreadPool, Signal, Slot
+from PySide6.QtGui import QPixmap
+
+from ..artwork import ArtworkFinder, thumbnail_url
+from ..net import HttpClient
+from ..paths import COVER_CACHE_DIR
+from ..plugins import PluginRegistry
+from ..sdk import result_matches_query
+
+log = logging.getLogger(__name__)
+
+_active_workers: list["Worker"] = []
+
+
+class WorkerSignals(QObject):
+    finished = Signal(object)
+    failed = Signal(str)
+
+
+class Worker(QRunnable):
+    def __init__(self, fn: Callable, *args, **kwargs) -> None:
+        super().__init__()
+        self.fn = fn
+        self.args = args
+        self.kwargs = kwargs
+        self.signals = WorkerSignals(QCoreApplication.instance())
+        self.setAutoDelete(True)
+        # Keep a Python reference alive until after the queued signals fire.
+        # Without this the QRunnable can be garbage collected mid-flight.
+        _active_workers.append(self)
+        if len(_active_workers) > 400:
+            del _active_workers[:100]
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            result = self.fn(*self.args, **self.kwargs)
+        except Exception as exc:
+            log.warning("Worker failed: %s", exc, exc_info=True)
+            try:
+                self.signals.failed.emit(f"{exc.__class__.__name__}: {exc}")
+            except RuntimeError:
+                pass
+        else:
+            try:
+                self.signals.finished.emit(result)
+            except RuntimeError:
+                # The receiving widget was closed while the task was running.
+                pass
+
+
+def run_async(fn, *args, on_done=None, on_error=None, **kwargs) -> Worker:
+    worker = Worker(fn, *args, **kwargs)
+    if on_done:
+        worker.signals.finished.connect(on_done)
+    if on_error:
+        worker.signals.failed.connect(on_error)
+    QThreadPool.globalInstance().start(worker)
+    return worker
+
+
+# --------------------------------------------------------------------- covers
+class _CoverSignals(QObject):
+    loaded = Signal(str, bytes)
+
+
+class _TitleSignals(QObject):
+    found = Signal(str, str)
+
+
+class CoverLoader(QObject):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        COVER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        self._memory: dict[str, QPixmap] = {}
+        self._pending: dict[str, list[Callable]] = {}
+        self._inflight: set[str] = set()
+        self._failed: set[str] = set()
+        self._signals = _CoverSignals(self)
+        self._signals.loaded.connect(self._on_loaded)
+        self._title_signals = _TitleSignals(self)
+        self._title_signals.found.connect(self._on_title_found)
+        self._art = ArtworkFinder()
+        self._title_urls: dict[str, str | None] = {}
+        self._title_pending: dict[str, list[Callable]] = {}
+        self._title_inflight: set[str] = set()
+        self.enabled = True
+        self._http = HttpClient(timeout=20, cache_ttl=3600)
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(8)
+        self._lookup_pool = QThreadPool(self)
+        self._lookup_pool.setMaxThreadCount(3)
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = bool(enabled)
+
+    @staticmethod
+    def _path(url: str) -> Path:
+        digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
+        return COVER_CACHE_DIR / f"{digest}.img"
+
+    def cached(self, url: str) -> QPixmap | None:
+        if not url:
+            return None
+        pixmap = self._memory.get(url)
+        if pixmap is not None:
+            return pixmap
+        path = self._path(url)
+        if path.exists() and path.stat().st_size > 400:
+            candidate = QPixmap(str(path))
+            if not candidate.isNull():
+                self._memory[url] = candidate
+                return candidate
+        return None
+
+    def request(self, url: str, callback: Callable[[str, QPixmap], None]) -> None:
+        if not url:
+            return
+        pixmap = self.cached(url)
+        if pixmap is not None:
+            callback(url, pixmap)
+            return
+        if url in self._failed:
+            return
+        self._pending.setdefault(url, []).append(callback)
+        if url in self._inflight:
+            return
+        self._inflight.add(url)
+        self._pool.start(Worker(self._download, url))
+
+    # ------------------------------------------------------------ title lookup
+    def request_title(self, title: str, platform: str | None, source_url: str,
+                      callback: Callable[[str, QPixmap], None]) -> None:
+        if not self.enabled or not title:
+            return
+        key = f"{title.strip().lower()}|{(platform or '').lower()}"
+        if key in self._title_urls:
+            url = self._title_urls[key]
+            if url:
+                self.request(url, callback)
+            return
+        self._title_pending.setdefault(key, []).append(callback)
+        if key in self._title_inflight:
+            return
+        self._title_inflight.add(key)
+        self._lookup_pool.start(Worker(self._lookup_title, key, title, platform, source_url))
+
+    def _lookup_title(self, key: str, title: str, platform: str | None, source_url: str) -> None:
+        url = ""
+        if self.enabled:
+            try:
+                url = self._art.find(title, platform, source_url) or ""
+            except Exception as exc:
+                log.debug("Cover lookup failed for %s: %s", title, exc)
+        self._title_signals.found.emit(key, url)
+
+    def _on_title_found(self, key: str, url: str) -> None:
+        self._title_inflight.discard(key)
+        callbacks = self._title_pending.pop(key, [])
+        self._title_urls[key] = url or None
+        if not url:
+            return
+        for callback in callbacks:
+            self.request(url, callback)
+
+    def _download(self, url: str) -> None:
+        try:
+            response = self._http.get(thumbnail_url(url), headers={"Accept": "image/*,*/*;q=0.8"})
+            if response.ok and len(response.content) > 500:
+                self._signals.loaded.emit(url, response.content)
+            else:
+                self._signals.loaded.emit(url, b"")
+        except Exception:
+            self._signals.loaded.emit(url, b"")
+
+    def _on_loaded(self, url: str, data: bytes) -> None:
+        self._inflight.discard(url)
+        callbacks = self._pending.pop(url, [])
+        if not data:
+            self._failed.add(url)
+            return
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(data):
+            self._failed.add(url)
+            return
+        self._memory[url] = pixmap
+        try:
+            self._path(url).write_bytes(data)
+        except Exception:
+            pass
+        for callback in callbacks:
+            try:
+                callback(url, pixmap)
+            except Exception:
+                pass
+
+
+_cover_loader: CoverLoader | None = None
+
+
+def cover_loader() -> CoverLoader:
+    global _cover_loader
+    if _cover_loader is None:
+        _cover_loader = CoverLoader()
+    return _cover_loader
+
+
+# --------------------------------------------------------------------- search
+class SearchController(QObject):
+    started = Signal(str)
+    plugin_results = Signal(str, list)
+    plugin_failed = Signal(str, str)
+    finished = Signal(int)
+
+    def __init__(self, registry: PluginRegistry, http: HttpClient, config_data: dict, parent=None) -> None:
+        super().__init__(parent)
+        self.registry = registry
+        self.http = http
+        self.config_data = config_data
+        self._generation = 0
+        self._pending = 0
+        self._total = 0
+
+    def search(self, plugin_ids: list[str], query: str, platform: str | None, page: int = 1) -> None:
+        self._generation += 1
+        generation = self._generation
+        self._pending = len(plugin_ids)
+        self._total = 0
+        if not plugin_ids:
+            self.finished.emit(0)
+            return
+
+        max_results = int((self.config_data.get("network") or {}).get("max_results", 24))
+        for plugin_id in plugin_ids:
+            loaded = self.registry.plugins.get(plugin_id)
+            if not loaded:
+                self._pending -= 1
+                continue
+            self.started.emit(plugin_id)
+            worker = Worker(self._run_plugin, loaded.plugin, query, platform, max_results, page)
+            worker.signals.finished.connect(
+                lambda payload, gen=generation: self._on_done(payload, gen)
+            )
+            worker.signals.failed.connect(
+                lambda message, pid=plugin_id, gen=generation: self._on_fail(pid, message, gen)
+            )
+            QThreadPool.globalInstance().start(worker)
+
+    def cancel(self) -> None:
+        self._generation += 1
+        self._pending = 0
+
+    def _run_plugin(self, plugin, query: str, platform: str | None, max_results: int, page: int):
+        ctx = self.registry.make_context(plugin.id, self.http, self.config_data)
+        try:
+            if query.strip():
+                results = plugin.search(ctx, query, platform, page)
+            else:
+                results = plugin.latest(ctx, platform, page)
+        except Exception as exc:
+            raise RuntimeError(f"{exc.__class__.__name__}: {exc}") from exc
+        if query.strip():
+            results = [
+                result for result in results
+                if result_matches_query(result.title, result.url, query)
+            ]
+        results = list(results or [])[:max_results]
+        for result in results:
+            result.source_name = plugin.name
+            if not result.plugin_id:
+                result.plugin_id = plugin.id
+        return plugin.id, results
+
+    def _on_done(self, payload, generation: int) -> None:
+        if generation != self._generation:
+            return
+        try:
+            plugin_id, results = payload
+        except Exception:
+            return
+        self._total += len(results)
+        self.plugin_results.emit(plugin_id, results)
+        self._pending -= 1
+        if self._pending <= 0:
+            self.finished.emit(self._total)
+
+    def _on_fail(self, plugin_id: str, message: str, generation: int) -> None:
+        if generation != self._generation:
+            return
+        self.plugin_failed.emit(plugin_id, message)
+        self._pending -= 1
+        if self._pending <= 0:
+            self.finished.emit(self._total)
+
+
+class DetailsController(QObject):
+    started = Signal(str)
+    ready = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, registry: PluginRegistry, http: HttpClient, config_data: dict, parent=None) -> None:
+        super().__init__(parent)
+        self.registry = registry
+        self.http = http
+        self.config_data = config_data
+        self._generation = 0
+
+    def load(self, plugin_id: str, result) -> None:
+        self._generation += 1
+        generation = self._generation
+        self.started.emit(result.url)
+        worker = Worker(self._run, plugin_id, result)
+        worker.signals.finished.connect(lambda data, gen=generation: self._done(data, gen))
+        worker.signals.failed.connect(lambda msg, gen=generation: self._fail(msg, gen))
+        QThreadPool.globalInstance().start(worker)
+
+    def _run(self, plugin_id: str, result):
+        plugin = self.registry.get(plugin_id)
+        if plugin is None:
+            raise RuntimeError(f"Plugin '{plugin_id}' is not loaded")
+        ctx = self.registry.make_context(plugin_id, self.http, self.config_data)
+        return plugin.details(ctx, result)
+
+    def _done(self, details, generation: int) -> None:
+        if generation == self._generation:
+            self.ready.emit(details)
+
+    def _fail(self, message: str, generation: int) -> None:
+        if generation == self._generation:
+            self.failed.emit(message)
+
+
+class SendController(QObject):
+    sent = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, downloaders, parent=None) -> None:
+        super().__init__(parent)
+        self.downloaders = downloaders
+
+    def send(self, package: str, urls: list[str], passwords: list[str], source_url: str = "") -> None:
+        worker = Worker(self.downloaders.send, package, urls, passwords, source_url)
+        worker.signals.finished.connect(self.sent.emit)
+        worker.signals.failed.connect(self.failed.emit)
+        QThreadPool.globalInstance().start(worker)
+
+
+class SimpleTask(QObject):
+    """Run any callable in the thread pool and deliver the result."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def run(self, fn, *args, priority: int = 0, **kwargs) -> None:
+        worker = Worker(fn, *args, **kwargs)
+        worker.signals.finished.connect(self.done.emit)
+        worker.signals.failed.connect(self.failed.emit)
+        QThreadPool.globalInstance().start(worker, priority)
