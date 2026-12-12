@@ -145,6 +145,11 @@ class CoverLabel(QWidget):
     def __init__(self, parent=None, radius: int = 13, top_only: bool = True, height: int = 246) -> None:
         super().__init__(parent)
         self._pixmap: QPixmap | None = None
+        self._scaled_pixmap: QPixmap | None = None
+        self._scaled_key: tuple | None = None
+        self._placeholder_pixmap: QPixmap | None = None
+        self._placeholder_key: tuple | None = None
+        self._allow_title_lookup = True
         self._title = ""
         self._cover_url: str | None = None
         self._page_url = ""
@@ -158,16 +163,21 @@ class CoverLabel(QWidget):
 
     def set_title(self, title: str) -> None:
         self._title = title or ""
+        self._placeholder_key = None
         self.update()
 
     def set_source(self, url: str | None, title: str = "", platform: str | None = None,
-                   page_url: str = "") -> None:
+                   page_url: str = "", lookup_title: bool = True) -> None:
         self._title = title or self._title
         self._platform = platform
         self._page_url = page_url or ""
+        self._allow_title_lookup = bool(lookup_title)
+        self._placeholder_key = None
         self._cover_url = url
         self._title_requested = False
         self._pixmap = None
+        self._scaled_pixmap = None
+        self._scaled_key = None
         if url:
             try:
                 from .workers import cover_loader
@@ -199,13 +209,16 @@ class CoverLabel(QWidget):
     def _on_cover(self, url: str, pixmap: QPixmap) -> None:
         try:
             self._pixmap = pixmap
+            self._scaled_pixmap = None
+            self._scaled_key = None
             self.update()
         except RuntimeError:
             pass
 
     # ------------------------------------------------------------------ paint
     def paintEvent(self, event) -> None:  # noqa: N802
-        if not self._pixmap and not self._cover_url and not self._title_requested and self._title:
+        if (self._allow_title_lookup and not self._pixmap and not self._cover_url
+                and not self._title_requested and self._title):
             self._title_requested = True
             QTimer.singleShot(0, self._request_title)
         painter = QPainter(self)
@@ -223,14 +236,20 @@ class CoverLabel(QWidget):
         painter.setClipPath(path)
 
         if self._pixmap and not self._pixmap.isNull():
-            scaled = self._pixmap.scaled(
-                self.size() * self.devicePixelRatioF(),
-                Qt.KeepAspectRatioByExpanding,
-                Qt.SmoothTransformation,
-            )
-            scaled.setDevicePixelRatio(self.devicePixelRatioF())
-            x = (self.width() - scaled.width() / self.devicePixelRatioF()) / 2
-            y = (self.height() - scaled.height() / self.devicePixelRatioF()) / 2
+            dpr = self.devicePixelRatioF()
+            key = (self.width(), self.height(), dpr, self._pixmap.cacheKey())
+            if self._scaled_key != key or self._scaled_pixmap is None:
+                scaled = self._pixmap.scaled(
+                    self.size() * dpr,
+                    Qt.KeepAspectRatioByExpanding,
+                    Qt.SmoothTransformation,
+                )
+                scaled.setDevicePixelRatio(dpr)
+                self._scaled_pixmap = scaled
+                self._scaled_key = key
+            scaled = self._scaled_pixmap
+            x = (self.width() - scaled.width() / dpr) / 2
+            y = (self.height() - scaled.height() / dpr) / 2
             painter.drawPixmap(QPointF(x, y), scaled)
             # subtle bottom fade for legibility
             fade = QLinearGradient(0, self.height() * 0.55, 0, self.height())
@@ -238,28 +257,43 @@ class CoverLabel(QWidget):
             fade.setColorAt(1.0, QColor(8, 11, 18, 120))
             painter.fillRect(rect, fade)
         else:
-            seed = int(hashlib.md5((self._title or "game").encode()).hexdigest()[:6], 16)
-            hue_one = 220 + seed % 70
-            hue_two = (hue_one + 55) % 360
-            gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-            gradient.setColorAt(0.0, QColor.fromHsv(hue_one, 90, 90))
-            gradient.setColorAt(1.0, QColor.fromHsv(hue_two, 110, 42))
-            painter.fillRect(rect, gradient)
-
-            # faint diagonal pattern
-            painter.setPen(QPen(QColor(255, 255, 255, 8), 1))
-            step = 18
-            for offset in range(-int(rect.height()), int(rect.width()), step):
-                painter.drawLine(QPointF(offset, rect.height()), QPointF(offset + rect.height(), 0))
-
-            initials = "".join(word[0] for word in (self._title or "?").split()[:2]).upper()
-            font = QFont(self.font())
-            font.setPixelSize(int(self.height() * 0.22))
-            font.setWeight(QFont.DemiBold)
-            painter.setFont(font)
-            painter.setPen(QColor(255, 255, 255, 44))
-            painter.drawText(rect, Qt.AlignCenter, initials or "?")
+            dpr = self.devicePixelRatioF()
+            key = (self.width(), self.height(), dpr, self._title)
+            if self._placeholder_key != key or self._placeholder_pixmap is None:
+                self._placeholder_pixmap = self._render_placeholder(dpr)
+                self._placeholder_key = key
+            painter.drawPixmap(0, 0, self._placeholder_pixmap)
         painter.end()
+
+    def _render_placeholder(self, dpr: float) -> QPixmap:
+        width = max(1, int(self.width() * dpr))
+        height = max(1, int(self.height() * dpr))
+        pixmap = QPixmap(width, height)
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.transparent)
+        p = QPainter(pixmap)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(0, 0, self.width(), self.height())
+        seed = int(hashlib.md5((self._title or "game").encode()).hexdigest()[:6], 16)
+        hue_one = 220 + seed % 70
+        hue_two = (hue_one + 55) % 360
+        gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        gradient.setColorAt(0.0, QColor.fromHsv(hue_one, 90, 90))
+        gradient.setColorAt(1.0, QColor.fromHsv(hue_two, 110, 42))
+        p.fillRect(rect, gradient)
+        p.setPen(QPen(QColor(255, 255, 255, 8), 1))
+        step = 18
+        for offset in range(-int(rect.height()), int(rect.width()), step):
+            p.drawLine(QPointF(offset, rect.height()), QPointF(offset + rect.height(), 0))
+        initials = "".join(word[0] for word in (self._title or "?").split()[:2]).upper()
+        font = QFont(self.font())
+        font.setPixelSize(int(self.height() * 0.22))
+        font.setWeight(QFont.DemiBold)
+        p.setFont(font)
+        p.setPen(QColor(255, 255, 255, 44))
+        p.drawText(rect, Qt.AlignCenter, initials or "?")
+        p.end()
+        return pixmap
 
 
 # ----------------------------------------------------------------------- badge
@@ -386,7 +420,13 @@ class GameCard(QFrame):
 
         self.cover = CoverLabel(self, radius=13, top_only=True, height=252)
         self.cover.set_title(result.title)
-        self.cover.set_source(result.cover, result.title, result.platform, result.url)
+        self.cover.set_source(
+            result.cover,
+            result.title,
+            result.platform,
+            result.url,
+            lookup_title=not bool((result.extra or {}).get("skip_art")),
+        )
         layout.addWidget(self.cover)
 
         body = QWidget(self)

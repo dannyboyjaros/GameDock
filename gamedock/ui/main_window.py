@@ -1064,9 +1064,13 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ details
     def _open_details(self, result: SearchResult) -> None:
+        previous = self._selected_url
         self._selected_url = result.url
-        for url, card in self._cards.items():
-            card.set_selected(url == result.url)
+        if previous and previous != result.url and previous in self._cards:
+            self._cards[previous].set_selected(False)
+        card = self._cards.get(result.url)
+        if card is not None:
+            card.set_selected(True)
         self.detail.show()
         self.detail.show_loading(result)
         self.details_controller.load(result.plugin_id, result)
@@ -1096,12 +1100,13 @@ class MainWindow(QMainWindow):
         if self.browser.busy:
             self.browser.stop()
         self.detail.hide()
+        previous = self._selected_url
+        if previous and previous in self._cards:
+            self._cards[previous].set_selected(False)
         self._selected_url = ""
         self._scan_target = ""
         self._scan_links = []
         self._scan_added = 0
-        for card in self._cards.values():
-            card.set_selected(False)
 
     def _card_context_menu(self, result: SearchResult, pos: QPoint) -> None:
         menu = QMenu(self)

@@ -29,6 +29,7 @@ try:
     from PySide6.QtWebEngineCore import (
         QWebEnginePage,
         QWebEngineProfile,
+        QWebEngineScript,
         QWebEngineSettings,
         QWebEngineUrlRequestInterceptor,
     )
@@ -36,10 +37,30 @@ try:
     WEBENGINE_AVAILABLE = True
 
     class _SilentPage(QWebEnginePage):
-        """Hidden scanner page: never create pop-up windows."""
+        """Hidden scanner page: never create pop-up windows or modal dialogs."""
 
         def createWindow(self, _window_type):  # noqa: N802 (Qt API)
             return None
+
+        def javaScriptAlert(self, _origin, _message):  # noqa: N802 (Qt API)
+            return None
+
+        def javaScriptConfirm(self, _origin, _message):  # noqa: N802 (Qt API)
+            return False
+
+        def javaScriptPrompt(self, _origin, _message, _default):  # noqa: N802 (Qt API)
+            return False, ""
+
+        def featurePermissionRequested(self, origin, feature):  # noqa: N802
+            self.setFeaturePermission(
+                origin, feature, QWebEnginePage.PermissionDeniedByUser
+            )
+
+        def authenticationRequired(self, _origin, authenticator):  # noqa: N802
+            authenticator.cancel()
+
+        def proxyAuthenticationRequired(self, _origin, authenticator, _proxy):  # noqa: N802
+            authenticator.cancel()
 
     class _SilentView(QWebEngineView):
         """Hidden view: even a misbehaving page cannot create native windows."""
@@ -72,6 +93,20 @@ _CHALLENGE_MARKERS = (
     "attention required",
     "making sure you're not a bot",
 )
+
+# Injected before any page script.  The user never wants a page-created
+# window or JavaScript dialog, whether the browser is visible or hidden.
+_POPUP_BLOCK_JS = r"""
+(function () {
+  try {
+    window.open = function () { return null; };
+    window.alert = function () { return undefined; };
+    window.confirm = function () { return false; };
+    window.prompt = function () { return null; };
+    window.print = function () { return undefined; };
+  } catch (e) {}
+})();
+"""
 
 _EXTRACT_JS = r"""
 JSON.stringify((function () {
@@ -222,7 +257,17 @@ class BrowserResolver(QObject):
         settings.setAttribute(QWebEngineSettings.LocalStorageEnabled, True)
         settings.setAttribute(QWebEngineSettings.PluginsEnabled, True)
         settings.setAttribute(QWebEngineSettings.AutoLoadImages, True)
-        settings.setAttribute(QWebEngineSettings.JavascriptCanOpenWindows, True)
+        settings.setAttribute(QWebEngineSettings.JavascriptCanOpenWindows, False)
+        try:
+            script = QWebEngineScript()
+            script.setName("gamedock-no-popups")
+            script.setInjectionPoint(QWebEngineScript.DocumentCreation)
+            script.setWorldId(QWebEngineScript.MainWorld)
+            script.setRunsOnSubFrames(True)
+            script.setSourceCode(_POPUP_BLOCK_JS)
+            profile.scripts().insert(script)
+        except Exception:
+            pass
         self._profile = profile
         return profile
 

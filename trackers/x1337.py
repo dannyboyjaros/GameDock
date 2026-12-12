@@ -56,6 +56,7 @@ class X1337(Plugin):
                     title=title,
                     url=full,
                     platform=guess_platform(title) or None,
+                    extra={"skip_art": True},
                 ))
                 if len(results) >= 24:
                     break

@@ -54,7 +54,7 @@ class Extto(Plugin):
                 title=title,
                 url=magnet,
                 platform=guess_platform(title) or None,
-                extra={"magnet": magnet},
+                extra={"magnet": magnet, "skip_art": True},
             ))
         return results
 

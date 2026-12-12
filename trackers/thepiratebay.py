@@ -64,7 +64,7 @@ class PirateBay(Plugin):
                 url=f"{self.base_url}/description.php?id={item.get('id')}",
                 platform=guess_platform(name) or None,
                 size=_size(item.get("size")),
-                extra={"magnet": _magnet(info_hash, name)},
+                extra={"magnet": _magnet(info_hash, name), "skip_art": True},
             ))
             if len(results) >= 24:
                 break

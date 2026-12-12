@@ -34,6 +34,26 @@ class _SafePage(QWebEnginePage):
     def createWindow(self, _window_type):  # noqa: N802 (Qt API)
         return None
 
+    def javaScriptAlert(self, _origin, _message):  # noqa: N802 (Qt API)
+        return None
+
+    def javaScriptConfirm(self, _origin, _message):  # noqa: N802 (Qt API)
+        return False
+
+    def javaScriptPrompt(self, _origin, _message, _default):  # noqa: N802 (Qt API)
+        return False, ""
+
+    def featurePermissionRequested(self, origin, feature):  # noqa: N802
+        self.setFeaturePermission(
+            origin, feature, QWebEnginePage.PermissionDeniedByUser
+        )
+
+    def authenticationRequired(self, _origin, authenticator):  # noqa: N802
+        authenticator.cancel()
+
+    def proxyAuthenticationRequired(self, _origin, authenticator, _proxy):  # noqa: N802
+        authenticator.cancel()
+
 
 class _SafeView(QWebEngineView):
     """View used by the visible browser: never spawn extra native windows."""
