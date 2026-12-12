@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime
 
 from PySide6.QtCore import QByteArray, QPoint, Qt, QTimer, QUrl, Signal
@@ -32,7 +33,7 @@ from ..models import GameDetails, SearchResult
 from ..net import HttpClient
 from ..plugins import PluginRegistry
 from ..sendrouter import SendRouter, is_torrent_url
-from ..sdk import guess_host, result_matches_query, title_tokens
+from ..sdk import guess_host, title_tokens
 from .detail_panel import DetailPanel
 from .icons import app_icon, icon
 from .queue_view import QueueView
@@ -83,7 +84,8 @@ class SourceRow(QWidget):
             "font-size: 11.5px; font-weight: 500;"
         )
         text.addWidget(name)
-        platforms = ", ".join(loaded.plugin.platforms[:3]) or "—"
+        self._platform_text = ", ".join(loaded.plugin.platforms[:3]) or "—"
+        platforms = self._platform_text
         if not compatible:
             platforms = "not available for this platform"
         sub = QLabel(platforms)
@@ -94,8 +96,30 @@ class SourceRow(QWidget):
         switch.setEnabled(compatible)
         switch.toggled.connect(lambda value: self.toggled.emit(loaded.id, value))
         layout.addWidget(switch)
-        if not compatible:
-            self.setToolTip("This source does not host games for the selected platform.")
+
+        self.loaded = loaded
+        self.dot = dot
+        self.name_label = name
+        self.sub_label = sub
+        self.switch = switch
+        self.set_compatible(compatible, enabled)
+
+    def set_compatible(self, compatible: bool, enabled: bool) -> None:
+        self.switch.blockSignals(True)
+        self.switch.setEnabled(bool(compatible))
+        self.switch.setChecked(bool(enabled and compatible))
+        self.switch.blockSignals(False)
+        self.name_label.setStyleSheet(
+            f"color: {COLORS.text if compatible else COLORS.faint}; "
+            "font-size: 11.5px; font-weight: 500;"
+        )
+        self.dot.set_color(self.loaded.plugin.color if compatible else COLORS.faint)
+        self.sub_label.setText(
+            self._platform_text if compatible else "not available for this platform"
+        )
+        self.setToolTip(
+            "" if compatible else "This source does not host games for the selected platform."
+        )
 
 
 class MainWindow(QMainWindow):
@@ -142,6 +166,19 @@ class MainWindow(QMainWindow):
         self._jd_task = SimpleTask(self)
         self._jd_task.done.connect(self._apply_dm_status)
         self._jd_task.failed.connect(self._on_dm_status_failed)
+        self._result_cache: dict[tuple, tuple[float, dict[str, list]]] = {}
+        self._current_results: dict[str, list] = {}
+        self._pending_results: list[tuple[str, SearchResult]] = []
+        self._pending_urls: set[str] = set()
+        self._search_finished_total: int | None = None
+        self._platform_timer = QTimer(self)
+        self._platform_timer.setSingleShot(True)
+        self._platform_timer.setInterval(140)
+        self._platform_timer.timeout.connect(self._run_search)
+        self._ui_timer = QTimer(self)
+        self._ui_timer.setSingleShot(True)
+        self._ui_timer.setInterval(16)
+        self._ui_timer.timeout.connect(self._flush_pending_results)
 
         self.setWindowTitle("GameDock")
         self.setWindowIcon(app_icon())
@@ -274,12 +311,21 @@ class MainWindow(QMainWindow):
         self.sources_scroll = QScrollArea()
         self.sources_scroll.setWidgetResizable(True)
         self.sources_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        sources_content = QWidget()
-        self.sources_layout = QVBoxLayout(sources_content)
-        self.sources_layout.setContentsMargins(8, 0, 8, 6)
-        self.sources_layout.setSpacing(1)
-        self.sources_layout.addStretch(1)
-        self.sources_scroll.setWidget(sources_content)
+        self.sources_stack = QStackedWidget()
+        self.web_sources_content = QWidget()
+        self.web_sources_layout = QVBoxLayout(self.web_sources_content)
+        self.web_sources_layout.setContentsMargins(8, 0, 8, 6)
+        self.web_sources_layout.setSpacing(1)
+        self.web_sources_layout.addStretch(1)
+        self.tracker_sources_content = QWidget()
+        self.tracker_sources_layout = QVBoxLayout(self.tracker_sources_content)
+        self.tracker_sources_layout.setContentsMargins(8, 0, 8, 6)
+        self.tracker_sources_layout.setSpacing(1)
+        self.tracker_sources_layout.addStretch(1)
+        self.sources_stack.addWidget(self.web_sources_content)
+        self.sources_stack.addWidget(self.tracker_sources_content)
+        self.sources_stack.setCurrentIndex(1 if self._mode == "torrent" else 0)
+        self.sources_scroll.setWidget(self.sources_stack)
         layout.addWidget(self.sources_scroll, 1)
 
         manage = QPushButton("Manage sources")
@@ -550,8 +596,6 @@ class MainWindow(QMainWindow):
 
     def _initial_load(self) -> None:
         self.check_jd_status()
-        self.sources_view.refresh()
-        self.trackers_view.refresh()
         self._run_search(force=True)
 
     def _restore_geometry(self) -> None:
@@ -574,39 +618,62 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     # ------------------------------------------------------------------ sources
+    def _source_layout(self, mode: str | None = None):
+        return self.tracker_sources_layout if (mode or self._mode) == "torrent" else self.web_sources_layout
+
     def _rebuild_sources(self) -> None:
-        while self.sources_layout.count() > 1:
-            item = self.sources_layout.takeAt(0)
-            widget = item.widget()
-            if widget:
-                widget.deleteLater()
+        for layout, items in (
+            (self.web_sources_layout, self.registry.web()),
+            (self.tracker_sources_layout, self.registry.trackers()),
+        ):
+            while layout.count() > 1:
+                item = layout.takeAt(0)
+                widget = item.widget()
+                if widget:
+                    widget.deleteLater()
+            for loaded in items:
+                enabled = self.config.plugin_enabled(loaded.id)
+                row = SourceRow(loaded, enabled, True)
+                row.toggled.connect(self._on_source_toggled)
+                layout.insertWidget(layout.count() - 1, row)
+        self.sources_stack.setCurrentIndex(1 if self._mode == "torrent" else 0)
+        self._refresh_mode_labels()
+        self._update_source_compatibility()
+
+    def _refresh_mode_labels(self) -> None:
         items = self._mode_items()
         platform = None if self._current_platform == "All" else self._current_platform
-        enabled_count = 0
-        for loaded in items:
-            enabled = self.config.plugin_enabled(loaded.id)
-            compatible = self._plugin_supports_platform(loaded.plugin, platform)
-            enabled_count += int(enabled and compatible)
-            row = SourceRow(loaded, enabled, compatible)
-            row.toggled.connect(self._on_source_toggled)
-            self.sources_layout.insertWidget(self.sources_layout.count() - 1, row)
+        enabled_count = sum(
+            1 for item in items
+            if self.config.plugin_enabled(item.id)
+            and self._plugin_supports_platform(item.plugin, platform)
+        )
         self.enabled_label.setText(f"{enabled_count}/{len(items)}")
         self.sources_label.setText("TRACKERS" if self._mode == "torrent" else "SOURCES")
         self.manage_button.setText("Manage trackers" if self._mode == "torrent" else "Manage sources")
-        self.sources_view.refresh()
-        self.trackers_view.refresh()
+
+    def _update_source_compatibility(self) -> None:
+        platform = None if self._current_platform == "All" else self._current_platform
+        for layout in (self.web_sources_layout, self.tracker_sources_layout):
+            for index in range(layout.count()):
+                row = layout.itemAt(index).widget()
+                if isinstance(row, SourceRow):
+                    enabled = self.config.plugin_enabled(row.loaded.id)
+                    compatible = self._plugin_supports_platform(row.loaded.plugin, platform)
+                    row.set_compatible(compatible, enabled)
+        self._refresh_mode_labels()
 
     def _on_source_toggled(self, plugin_id: str, enabled: bool) -> None:
         self.config.set_plugin_enabled(plugin_id, enabled)
         self.config.save()
-        items = self._mode_items()
-        enabled_count = sum(1 for item in items if self.config.plugin_enabled(item.id))
-        self.enabled_label.setText(f"{enabled_count}/{len(items)}")
-        self._run_search(force=True)
+        self._result_cache.clear()
+        self._refresh_mode_labels()
+        self._run_search(force=True, use_cache=False)
 
     def _reload_sources(self) -> None:
+        self._result_cache.clear()
         self._rebuild_sources()
-        self._run_search(force=True)
+        self._run_search(force=True, use_cache=False)
 
     # ------------------------------------------------------------------- search
     def _focus_search(self) -> None:
@@ -614,7 +681,7 @@ class MainWindow(QMainWindow):
         self.search_field.selectAll()
 
     def _refresh(self) -> None:
-        self._run_search(force=True)
+        self._run_search(force=True, use_cache=False)
 
     def _run_search_now(self) -> None:
         self._debounce.stop()
@@ -681,8 +748,8 @@ class MainWindow(QMainWindow):
         self.config.set("ui.last_platform", platform)
         self.config.save()
         self._apply_platform_filter()
-        self._rebuild_sources()
-        self._run_search(force=True)
+        self._update_source_compatibility()
+        self._platform_timer.start()
 
     def _set_mode(self, mode: str) -> None:
         if mode not in ("web", "torrent") or mode == self._mode:
@@ -692,8 +759,10 @@ class MainWindow(QMainWindow):
         self.config.save()
         for value, button in self.mode_buttons.items():
             button.setChecked(value == mode)
-        self._rebuild_sources()
-        self._run_search(force=True)
+        self.sources_stack.setCurrentIndex(1 if mode == "torrent" else 0)
+        self._refresh_mode_labels()
+        self._update_source_compatibility()
+        self._run_search(force=True, use_cache=True)
 
     def _mode_items(self):
         return self.registry.trackers() if self._mode == "torrent" else self.registry.web()
@@ -715,11 +784,12 @@ class MainWindow(QMainWindow):
             and self._plugin_supports_platform(item.plugin, platform)
         ]
 
-    def _run_search(self, force: bool = False) -> None:
+    def _run_search(self, force: bool = False, use_cache: bool = True) -> None:
         query = self.search_field.text().strip()
         platform = None if self._current_platform == "All" else self._current_platform
         if not force and query == self._last_query and platform == self._last_platform:
             return
+        key = (self._mode, query, platform or "")
         self._last_query = query
         self._last_platform = platform
         self._active_query = query
@@ -751,13 +821,29 @@ class MainWindow(QMainWindow):
         self.count_label.setText("")
         self.retry_failed_button.hide()
         self.empty.hide()
-        for index in range(min(6, max(1, len(plugin_ids)))):
+
+        cached = self._result_cache.get(key)
+        if use_cache and cached and time.time() - cached[0] < 180:
+            self.progress.hide()
+            self._source_counts = {}
+            for plugin_id, results in cached[1].items():
+                self._on_plugin_results(plugin_id, results)
+            self._on_search_finished(sum(len(items) for items in cached[1].values()))
+            return
+
+        self._current_results = {}
+        for _index in range(min(6, max(1, len(plugin_ids)))):
             skeleton = SkeletonCard()
             self.grid_layout.addWidget(skeleton)
             self._skeletons.append(skeleton)
         self.search_controller.search(plugin_ids, query, platform, page=1)
 
     def _clear_grid(self) -> None:
+        self._ui_timer.stop()
+        self._pending_results.clear()
+        self._pending_urls.clear()
+        self._search_finished_total = None
+        self._current_results = {}
         for card in self._cards.values():
             card.setParent(None)
             card.deleteLater()
@@ -791,27 +877,60 @@ class MainWindow(QMainWindow):
 
     def _on_plugin_results(self, plugin_id: str, results: list[SearchResult]) -> None:
         self._remove_skeleton()
-        count = 0
+        self._current_results[plugin_id] = list(results)
+        queued = 0
         for result in results:
-            if not result.url or result.url in self._cards:
+            if not result.url or result.url in self._cards or result.url in self._pending_urls:
                 continue
-            if not result_matches_query(result.title, result.url, getattr(self, "_active_query", "")):
+            self._pending_results.append((plugin_id, result))
+            self._pending_urls.add(result.url)
+            queued += 1
+        self._source_counts[plugin_id] = (
+            self._source_counts.get(plugin_id, 0) + queued if self._loading_more else queued
+        )
+        if self._loading_more:
+            self._page_new += queued
+        self._refresh_source_status()
+        self._schedule_flush()
+
+    def _schedule_flush(self) -> None:
+        if self._pending_results and not self._ui_timer.isActive():
+            self._ui_timer.start(16)
+
+    def _flush_pending_results(self) -> None:
+        if not self._pending_results:
+            self._maybe_finalize_search()
+            return
+        self.grid_widget.setUpdatesEnabled(False)
+        created = 0
+        platform = None if self._current_platform == "All" else self._current_platform
+        while self._pending_results and created < 4:
+            _plugin_id, result = self._pending_results.pop(0)
+            self._pending_urls.discard(result.url)
+            if result.url in self._cards:
+                continue
+            if platform and result.platform not in (None, platform):
                 continue
             card = GameCard(result)
             card.clicked.connect(self._open_details)
             card.context_requested.connect(self._card_context_menu)
             self.grid_layout.addWidget(card)
             self._cards[result.url] = card
-            count += 1
-        self._source_counts[plugin_id] = (
-            self._source_counts.get(plugin_id, 0) + count if self._loading_more else count
-        )
-        if self._loading_more:
-            self._page_new += count
-        self._refresh_source_status()
-        self._apply_platform_filter()
-        self.empty.setVisible(not self._visible_urls and not self._skeletons)
-        self.empty.raise_()
+            created += 1
+        self.grid_widget.setUpdatesEnabled(True)
+        if self._pending_results:
+            self._ui_timer.start(1)
+        else:
+            self._apply_platform_filter()
+            self.empty.setVisible(not self._visible_urls and not self._skeletons)
+            self._maybe_finalize_search()
+
+    def _maybe_finalize_search(self) -> None:
+        if self._search_finished_total is None or self._pending_results:
+            return
+        total = self._search_finished_total
+        self._search_finished_total = None
+        self._finalize_search(total)
 
     def _on_plugin_failed(self, plugin_id: str, message: str) -> None:
         self._remove_skeleton()
@@ -830,6 +949,12 @@ class MainWindow(QMainWindow):
             skeleton.deleteLater()
 
     def _on_search_finished(self, total: int) -> None:
+        if self._pending_results:
+            self._search_finished_total = total
+            return
+        self._finalize_search(total)
+
+    def _finalize_search(self, total: int) -> None:
         if self._loading_more:
             self._loading_more = False
             self.load_more_button.setEnabled(True)
@@ -875,6 +1000,14 @@ class MainWindow(QMainWindow):
         self.load_more_box.setVisible(bool(self._cards))
         if not self._cards:
             self._show_empty("No results", "Try another spelling, a shorter title, or enable more sources.")
+        if self._current_results:
+            key = (self._mode, self._active_query, self._last_platform or "")
+            self._result_cache[key] = (time.time(), {
+                plugin_id: list(results) for plugin_id, results in self._current_results.items()
+            })
+            if len(self._result_cache) > 12:
+                oldest = min(self._result_cache, key=lambda item: self._result_cache[item][0])
+                self._result_cache.pop(oldest, None)
 
     # --------------------------------------------------------------- pagination
     def _load_more(self) -> None:

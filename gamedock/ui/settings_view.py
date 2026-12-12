@@ -774,9 +774,22 @@ class SettingsView(QWidget):
         actions.addStretch(1)
         card.add_layout(actions)
 
+        about_row = QHBoxLayout()
+        about_row.setSpacing(8)
         about = QLabel(f"GameDock {__version__} · native Qt app · plugins are plain Python files")
         about.setStyleSheet(f"color: {COLORS.faint}; font-size: 10.5px;")
-        card.add(about)
+        about_row.addWidget(about)
+        about_row.addStretch(1)
+        github = QLabel(
+            f'<a href="https://github.com/dannyboyjaros/GameDock" '
+            f'style="color: {COLORS.accent}; text-decoration: none;">GitHub</a>'
+        )
+        github.setOpenExternalLinks(True)
+        github.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        github.setCursor(Qt.PointingHandCursor)
+        github.setToolTip("https://github.com/dannyboyjaros/GameDock")
+        about_row.addWidget(github)
+        card.add_layout(about_row)
 
     # ------------------------------------------------------------------ actions
     def refresh_status(self) -> None:

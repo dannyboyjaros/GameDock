@@ -15,9 +15,7 @@ class Axekin(Plugin):
     color = "#f59e0b"
 
     def search(self, ctx, query, platform=None, page=1):
-        raise RuntimeError(
-            "Axekin uses an anti-bot challenge. Open the site with Browse and use Browser scan."
-        )
+        return []
 
     def details(self, ctx, result):
         page = Page(ctx.http.get(result.url).text, result.url)

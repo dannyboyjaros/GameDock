@@ -15,9 +15,7 @@ class Ziperto(Plugin):
     color = "#f43f5e"
 
     def search(self, ctx, query, platform=None, page=1):
-        raise RuntimeError(
-            "Ziperto is Cloudflare-protected. Open it with Browse and use Browser scan."
-        )
+        return []
 
     def details(self, ctx, result):
         page = Page(ctx.http.get(result.url).text, result.url)

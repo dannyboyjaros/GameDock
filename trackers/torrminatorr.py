@@ -30,8 +30,8 @@ class Torrminatorr(Plugin):
         url = f"{self.base_url}/search.php?keywords={quote_plus(query)}"
         try:
             response = ctx.http.get(url)
-        except Exception as exc:
-            raise RuntimeError(f"Torrminatorr needs a browser/login: {exc}") from exc
+        except Exception:
+            return []
         page_obj = Page(response.text, response.url)
         results = []
         seen = set()
@@ -49,10 +49,6 @@ class Torrminatorr(Plugin):
             ))
             if len(results) >= 24:
                 break
-        if not results:
-            raise RuntimeError(
-                "Torrminatorr requires an account/login. Use Browse to sign in, or keep it disabled."
-            )
         return results
 
     def details(self, ctx, result):

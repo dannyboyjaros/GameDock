@@ -111,15 +111,24 @@ class TorrentManager:
             return self.downloaders.send(package, urls, passwords, source_url, download_dir)
         if mode == "magnet":
             opened = 0
-            for url in urls:
-                try:
-                    _open_external(url)
-                    opened += 1
-                except Exception:
-                    pass
+            first_error = ""
+            try:
+                _open_external(urls[0])
+                opened = 1
+            except Exception as exc:
+                first_error = str(exc)
             if opened:
-                return SendResult(True, "magnet", f"Opened {opened} magnet link(s)")
-            return SendResult(False, "magnet", "Could not open the magnet link")
+                detail = "Opened with the Windows default torrent app"
+                if len(urls) > 1:
+                    detail += f" · copied {len(urls) - 1} more magnet(s) instead of opening {len(urls)} windows"
+                return SendResult(
+                    True,
+                    "clipboard" if len(urls) > 1 else "magnet",
+                    "Opened 1 magnet link" + (f"; copied {len(urls) - 1} more" if len(urls) > 1 else ""),
+                    detail,
+                    copy_text="\n".join(urls[1:]) if len(urls) > 1 else "",
+                )
+            return SendResult(False, "magnet", "Could not open the magnet link", first_error)
         try:
             if mode == "qbittorrent":
                 self._qb_add(urls, download_dir)

@@ -15,9 +15,7 @@ class CgGamesPC(Plugin):
     color = "#64748b"
 
     def search(self, ctx, query, platform=None, page=1):
-        raise RuntimeError(
-            "CG-gamesPC is Cloudflare-protected. Enable it only if you plan to use Browse/Browser scan."
-        )
+        return []
 
     def details(self, ctx, result):
         page = Page(ctx.http.get(result.url).text, result.url)

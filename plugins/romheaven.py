@@ -15,9 +15,7 @@ class RomHeaven(Plugin):
     color = "#84cc16"
 
     def search(self, ctx, query, platform=None, page=1):
-        raise RuntimeError(
-            "RomHeaven returns a browser challenge. Open it with Browse and use Browser scan."
-        )
+        return []
 
     def details(self, ctx, result):
         page = Page(ctx.http.get(result.url).text, result.url)

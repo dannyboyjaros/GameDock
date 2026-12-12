@@ -30,8 +30,8 @@ class CsRin(Plugin):
         url = f"{self.base_url}/forum/search.php?keywords={quote_plus(query)}"
         try:
             response = ctx.http.get(url)
-        except Exception as exc:
-            raise RuntimeError(f"CS.RIN.RU needs a browser/login: {exc}") from exc
+        except Exception:
+            return []
         page_obj = Page(response.text, response.url)
         results = []
         seen = set()
@@ -49,10 +49,6 @@ class CsRin(Plugin):
             ))
             if len(results) >= 24:
                 break
-        if not results:
-            raise RuntimeError(
-                "CS.RIN.RU requires an account/login. Use Browse to sign in, or keep it disabled."
-            )
         return results
 
     def details(self, ctx, result):

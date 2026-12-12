@@ -34,12 +34,19 @@ try:
     )
     from PySide6.QtWebEngineWidgets import QWebEngineView
     WEBENGINE_AVAILABLE = True
+
+    class _SilentPage(QWebEnginePage):
+        """Hidden scanner page: never create pop-up windows."""
+
+        def createWindow(self, _window_type):  # noqa: N802 (Qt API)
+            return None
 except Exception as _webengine_error:  # pragma: no cover - depends on install
     WEBENGINE_AVAILABLE = False
     _WEBENGINE_IMPORT_ERROR = str(_webengine_error)
     QWebEnginePage = QWebEngineProfile = QWebEngineSettings = object
     QWebEngineUrlRequestInterceptor = object
     QWebEngineView = object
+    _SilentPage = object
 
 from .paths import WEB_PROFILE_DIR
 from .sdk import guess_host
@@ -220,7 +227,7 @@ class BrowserResolver(QObject):
         if self._page is not None:
             return self._page
         profile = self.ensure_profile()
-        page = QWebEnginePage(profile, self)
+        page = _SilentPage(profile, self)
         self._page = page
         view = QWebEngineView()
         view.setPage(page)

@@ -30,8 +30,8 @@ class Rutracker(Plugin):
         url = f"{self.base_url}/forum/tracker.php?nm={quote_plus(query)}"
         try:
             response = ctx.http.get(url)
-        except Exception as exc:
-            raise RuntimeError(f"RuTracker needs a browser/login: {exc}") from exc
+        except Exception:
+            return []
         page_obj = Page(response.text, response.url)
         results = []
         seen = set()

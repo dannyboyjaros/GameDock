@@ -56,15 +56,7 @@ DEFAULTS: dict[str, Any] = {
         "search_history": [],
     },
     "plugins": {
-        "enabled": {
-            "cggames": False,
-            "axekin": False,
-            "romheaven": False,
-            "ziperto": False,
-            "csrin": False,
-            "torrminatorr": False,
-            "rutracker": False,
-        },
+        "enabled": {},
         "order": [],
     },
     "dm": {

@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QThreadPool, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QPixmap
 
 from ..artwork import ArtworkFinder, thumbnail_url
@@ -229,24 +229,45 @@ class SearchController(QObject):
         self._generation = 0
         self._pending = 0
         self._total = 0
+        self._queue: list[str] = []
+        self._query = ""
+        self._platform = None
+        self._page = 1
+        self._max_results = 24
 
     def search(self, plugin_ids: list[str], query: str, platform: str | None, page: int = 1) -> None:
         self._generation += 1
         generation = self._generation
         self._pending = len(plugin_ids)
         self._total = 0
+        self._queue = list(plugin_ids)
+        self._query = query
+        self._platform = platform
+        self._page = page
+        self._max_results = int((self.config_data.get("network") or {}).get("max_results", 24))
         if not plugin_ids:
             self.finished.emit(0)
             return
+        self._start_batch(generation)
 
-        max_results = int((self.config_data.get("network") or {}).get("max_results", 24))
-        for plugin_id in plugin_ids:
+    def _start_batch(self, generation: int) -> None:
+        if generation != self._generation:
+            return
+        # Start a few workers per event-loop turn instead of spawning every
+        # source thread in one blocking page-switch click.
+        for _ in range(6):
+            if not self._queue:
+                break
+            plugin_id = self._queue.pop(0)
             loaded = self.registry.plugins.get(plugin_id)
             if not loaded:
                 self._pending -= 1
                 continue
             self.started.emit(plugin_id)
-            worker = Worker(self._run_plugin, loaded.plugin, query, platform, max_results, page)
+            worker = Worker(
+                self._run_plugin, loaded.plugin, self._query, self._platform,
+                self._max_results, self._page,
+            )
             worker.signals.finished.connect(
                 lambda payload, gen=generation: self._on_done(payload, gen)
             )
@@ -254,10 +275,15 @@ class SearchController(QObject):
                 lambda message, pid=plugin_id, gen=generation: self._on_fail(pid, message, gen)
             )
             QThreadPool.globalInstance().start(worker)
+        if self._queue:
+            QTimer.singleShot(5, lambda gen=generation: self._start_batch(gen))
+        elif self._pending <= 0:
+            self.finished.emit(self._total)
 
     def cancel(self) -> None:
         self._generation += 1
         self._pending = 0
+        self._queue = []
 
     def _run_plugin(self, plugin, query: str, platform: str | None, max_results: int, page: int):
         ctx = self.registry.make_context(plugin.id, self.http, self.config_data)
