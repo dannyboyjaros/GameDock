@@ -19,10 +19,11 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..config import Config
+from ..config import Config, SecretStore
 from ..cookies import detect_profiles, import_cookies
 from ..jdownloader import JDownloader, detect_folderwatch
 from ..paths import CACHE_DIR, CONFIG_DIR, open_in_file_manager
+from ..torrents import MODE_LABELS
 from .icons import icon
 from .theme import COLORS
 from .widgets import Divider, Dot, SectionCard, Switch
@@ -67,23 +68,29 @@ class SettingsView(QWidget):
     theme_changed = Signal(str)
     notify = Signal(str, str)
     downloader_changed = Signal(str)
+    torrent_changed = Signal()
 
     def __init__(self, config: Config, jd: JDownloader, browser=None,
-                 downloaders=None, parent=None) -> None:
+                 downloaders=None, torrents=None, parent=None) -> None:
         super().__init__(parent)
         self.config = config
         self.jd = jd
         self.browser = browser
         self.downloaders = downloaders
+        self.torrents = torrents
         self._task = SimpleTask(self)
         self._task.done.connect(self._on_test_done)
         self._task.failed.connect(lambda message: self._testing(False, message))
         self._dm_task = SimpleTask(self)
         self._dm_task.done.connect(self._on_dm_test_done)
         self._dm_task.failed.connect(self._on_dm_test_failed)
+        self._torrent_task = SimpleTask(self)
+        self._torrent_task.done.connect(self._on_torrent_test_done)
+        self._torrent_task.failed.connect(self._on_torrent_test_failed)
         self._dm_loading = False
         self._dm_widgets: dict[str, object] = {}
         self._dm_field_defs = []
+        self._torrent_widgets: dict[str, QLineEdit] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -119,6 +126,7 @@ class SettingsView(QWidget):
         self._build_gated_card()
         self._build_appearance_card()
         self._build_manager_card()
+        self._build_torrent_card()
         self.content_layout.addStretch(1)
         self._loading = False
         self.refresh_status()
@@ -599,6 +607,136 @@ class SettingsView(QWidget):
         self.dm_status_label.setText("Download manager test failed")
         self.dm_status_detail.setText(message)
         self.notify.emit(f"Download manager test failed: {message}", "error")
+
+    def _build_torrent_card(self) -> None:
+        card = SectionCard(
+            "Torrent manager",
+            "Choose what happens when a result contains a magnet link or .torrent file.",
+        )
+        self.torrent_card = card
+        self.content_layout.insertWidget(1, card)
+
+        status_row = QHBoxLayout()
+        status_row.setSpacing(8)
+        self.torrent_dot = Dot(COLORS.warning, 9)
+        status_row.addWidget(self.torrent_dot)
+        self.torrent_status_label = QLabel(MODE_LABELS.get(str(self.config.get("torrent.mode", "download_manager")), "Torrent manager"))
+        self.torrent_status_label.setStyleSheet(f"color: {COLORS.text}; font-size: 12px; font-weight: 600;")
+        status_row.addWidget(self.torrent_status_label)
+        status_row.addStretch(1)
+        self.torrent_test_button = QPushButton("Test")
+        self.torrent_test_button.setIcon(icon("plug", COLORS.muted, 15))
+        self.torrent_test_button.clicked.connect(self._test_torrent)
+        status_row.addWidget(self.torrent_test_button)
+        card.add_layout(status_row)
+
+        self.torrent_status_detail = QLabel("")
+        self.torrent_status_detail.setWordWrap(True)
+        self.torrent_status_detail.setStyleSheet(f"color: {COLORS.muted}; font-size: 11px;")
+        card.add(self.torrent_status_detail)
+
+        self.torrent_combo = QComboBox()
+        for mode, label in MODE_LABELS.items():
+            self.torrent_combo.addItem(label, mode)
+        index = self.torrent_combo.findData(str(self.config.get("torrent.mode", "download_manager")))
+        self.torrent_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.torrent_combo.currentIndexChanged.connect(self._on_torrent_mode_changed)
+        card.add(_field("Torrent handling", self.torrent_combo))
+
+        self.torrent_fields_box = QWidget()
+        self.torrent_fields_layout = QVBoxLayout(self.torrent_fields_box)
+        self.torrent_fields_layout.setContentsMargins(0, 0, 0, 0)
+        self.torrent_fields_layout.setSpacing(9)
+        card.add(self.torrent_fields_box)
+
+        self.torrent_hint = _hint("")
+        card.add(self.torrent_hint)
+        self._build_torrent_fields()
+
+    def _build_torrent_fields(self) -> None:
+        while self.torrent_fields_layout.count():
+            item = self.torrent_fields_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        self._torrent_widgets = {}
+        mode = str(self.torrent_combo.currentData() or "download_manager")
+        if mode == "download_manager":
+            name = self.downloaders.selected_name if self.downloaders is not None else "JDownloader"
+            self.torrent_hint.setText(f"Magnet links are handed to the selected download manager ({name}).")
+            return
+        if mode == "magnet":
+            self.torrent_hint.setText("GameDock opens the magnet link with Windows' default torrent application.")
+            return
+        section = mode
+        if mode not in ("qbittorrent", "transmission", "deluge"):
+            return
+        fields = [
+            ("url", "Web UI URL", "http://127.0.0.1:8080" if mode == "qbittorrent" else (
+                "http://127.0.0.1:9091" if mode == "transmission" else "http://127.0.0.1:8112")),
+        ]
+        if mode in ("qbittorrent", "transmission"):
+            fields.append(("username", "Username", "admin" if mode == "qbittorrent" else ""))
+        fields.append(("password", "Password", "", True))
+        for key, label, default, *secret in fields:
+            if key == "password":
+                raw = str(self.config.get(f"torrent.{section}.password_enc", "") or "")
+                value = SecretStore.unprotect(raw) if raw else ""
+            else:
+                value = str(self.config.get(f"torrent.{section}.{key}", default) or default)
+            widget = QLineEdit(value)
+            if key == "password":
+                widget.setEchoMode(QLineEdit.Password)
+            widget.editingFinished.connect(self._save_torrent)
+            self.torrent_fields_layout.addWidget(_field(label, widget))
+            self._torrent_widgets[key] = widget
+        self.torrent_hint.setText("Credentials are stored with DPAPI/keyring protection.")
+
+    def _on_torrent_mode_changed(self, _index: int) -> None:
+        if getattr(self, "_torrent_loading", False):
+            return
+        mode = str(self.torrent_combo.currentData() or "download_manager")
+        self.config.set("torrent.mode", mode)
+        self.config.save()
+        self._build_torrent_fields()
+        self.torrent_status_label.setText(MODE_LABELS.get(mode, mode))
+        self.torrent_changed.emit()
+
+    def _save_torrent(self) -> None:
+        if not self._torrent_widgets:
+            return
+        mode = str(self.torrent_combo.currentData() or "download_manager")
+        if mode not in ("qbittorrent", "transmission", "deluge"):
+            return
+        for key, widget in self._torrent_widgets.items():
+            value = widget.text().strip()
+            if key == "password":
+                self.config.set(f"torrent.{mode}.password_enc", SecretStore.protect(value) if value else "")
+            else:
+                self.config.set(f"torrent.{mode}.{key}", value)
+        self.config.save()
+
+    def _test_torrent(self) -> None:
+        if self.torrents is None:
+            return
+        self.torrent_test_button.setEnabled(False)
+        self.torrent_status_label.setText("Testing…")
+        self.torrent_status_detail.setText("")
+        self._torrent_task.run(self.torrents.test)
+
+    def _on_torrent_test_done(self, status) -> None:
+        self.torrent_test_button.setEnabled(True)
+        self.torrent_dot.set_color(COLORS.success if status.connected else COLORS.warning)
+        self.torrent_status_label.setText(status.label)
+        self.torrent_status_detail.setText(status.detail)
+        self.notify.emit(status.label, "success" if status.connected else "warning")
+
+    def _on_torrent_test_failed(self, message: str) -> None:
+        self.torrent_test_button.setEnabled(True)
+        self.torrent_dot.set_color(COLORS.danger)
+        self.torrent_status_label.setText("Torrent test failed")
+        self.torrent_status_detail.setText(message)
+        self.notify.emit(f"Torrent test failed: {message}", "error")
 
     def _build_appearance_card(self) -> None:
         card = SectionCard("Appearance & data", "")

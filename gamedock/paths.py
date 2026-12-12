@@ -59,6 +59,7 @@ CONFIG_DIR: Path = _config_root()
 CACHE_DIR: Path = _cache_root()
 LOG_DIR: Path = CONFIG_DIR / "logs"
 PLUGIN_DIR: Path = CONFIG_DIR / "plugins"
+TRACKER_DIR: Path = CONFIG_DIR / "trackers"
 DOWNLOADER_PLUGIN_DIR: Path = CONFIG_DIR / "downloaders"
 COVER_CACHE_DIR: Path = CACHE_DIR / "covers"
 WEB_PROFILE_DIR: Path = CACHE_DIR / "webprofile"
@@ -72,11 +73,16 @@ _PLUGIN_CANDIDATES = [
     Path(__file__).resolve().parent / "plugins",
 ]
 BUILTIN_PLUGIN_DIR: Path = next((path for path in _PLUGIN_CANDIDATES if path.exists()), _PLUGIN_CANDIDATES[0])
+_TRACKER_CANDIDATES = [
+    bundle_root() / "trackers",
+    Path(__file__).resolve().parent / "trackers",
+]
+BUILTIN_TRACKER_DIR: Path = next((path for path in _TRACKER_CANDIDATES if path.exists()), _TRACKER_CANDIDATES[0])
 RESOURCE_DIR: Path = Path(__file__).resolve().parent / "resources"
 
 
 def ensure_dirs() -> None:
-    for folder in (CONFIG_DIR, CACHE_DIR, LOG_DIR, PLUGIN_DIR, DOWNLOADER_PLUGIN_DIR, COVER_CACHE_DIR, WEB_PROFILE_DIR):
+    for folder in (CONFIG_DIR, CACHE_DIR, LOG_DIR, PLUGIN_DIR, TRACKER_DIR, DOWNLOADER_PLUGIN_DIR, COVER_CACHE_DIR, WEB_PROFILE_DIR):
         folder.mkdir(parents=True, exist_ok=True)
 
 

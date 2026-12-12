@@ -35,6 +35,10 @@ _MODE_LABEL = {
     "pyload": "pyLoad",
     "freerapid": "FreeRapid",
     "mister": "Mister Download Manager",
+    "magnet": "Magnet / default app",
+    "qbittorrent": "qBittorrent",
+    "transmission": "Transmission",
+    "deluge": "Deluge",
 }
 
 

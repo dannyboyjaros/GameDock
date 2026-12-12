@@ -4,6 +4,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 datas = [
     ("plugins", "plugins"),
+    ("trackers", "trackers"),
 ]
 datas += collect_data_files("cryptography")
 

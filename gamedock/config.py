@@ -49,16 +49,44 @@ DEFAULTS: dict[str, Any] = {
     "ui": {
         "accent": "#7c6cff",
         "last_platform": "All",
+        "mode": "web",
         "geometry": None,
         "window_state": None,
+        "sort": "relevance",
+        "search_history": [],
     },
     "plugins": {
-        "enabled": {},
+        "enabled": {
+            "cggames": False,
+            "axekin": False,
+            "romheaven": False,
+            "ziperto": False,
+            "csrin": False,
+            "torrminatorr": False,
+            "rutracker": False,
+        },
         "order": [],
     },
     "dm": {
         "plugin": "jdownloader",
         "plugin_options": {},
+    },
+    "torrent": {
+        "mode": "download_manager",
+        "qbittorrent": {
+            "url": "http://127.0.0.1:8080",
+            "username": "admin",
+            "password_enc": "",
+        },
+        "transmission": {
+            "url": "http://127.0.0.1:9091",
+            "username": "",
+            "password_enc": "",
+        },
+        "deluge": {
+            "url": "http://127.0.0.1:8112",
+            "password_enc": "",
+        },
     },
     "plugin_options": {},
 }

@@ -27,6 +27,16 @@ broken site without editing the app.
 Files starting with `_` are ignored. Only one plugin per file is loaded: either
 the last `Plugin` subclass in the file, or a module-level `PLUGIN` instance.
 
+Tracker plugins use the same API but live in:
+
+- `trackers/` next to the application (built-in)
+- `%APPDATA%\GameDock\trackers` (user plugins)
+
+They appear under **Trackers** and are searched when the **Torrents** toggle is
+active. Return a normal `SearchResult`; put a direct magnet in
+`result.extra["magnet"]` if you already have one, and `details()` can return it
+as a `DownloadLink(kind="magnet")`.
+
 ---
 
 ## Quick start

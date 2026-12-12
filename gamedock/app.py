@@ -103,9 +103,11 @@ def main(argv: list[str] | None = None) -> int:
         for name, error in downloader_registry.failed:
             log.warning("Downloader plugin %s failed: %s", name, error.splitlines()[-1] if error else "?")
     downloaders = DownloaderManager(config, jd, downloader_registry)
+    from .torrents import TorrentManager
+    torrents = TorrentManager(config, downloaders)
 
     from .ui.main_window import MainWindow
-    window = MainWindow(config, registry, http, jd, resolver, downloaders)
+    window = MainWindow(config, registry, http, jd, resolver, downloaders, torrents)
 
     from .ui.icons import app_icon
     app.setWindowIcon(app_icon())

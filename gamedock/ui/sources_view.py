@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import Config
-from ..paths import PLUGIN_DIR, bundle_root, open_in_file_manager
+from ..paths import PLUGIN_DIR, TRACKER_DIR, bundle_root, open_in_file_manager
 from ..plugins import PluginRegistry, create_template
 from .icons import icon, pixmap
 from .theme import COLORS
@@ -153,10 +153,13 @@ class SourcesView(QWidget):
     plugins_changed = Signal()
     notify = Signal(str, str)
 
-    def __init__(self, registry: PluginRegistry, config: Config, parent=None) -> None:
+    def __init__(self, registry: PluginRegistry, config: Config, kind: str = "web", parent=None) -> None:
         super().__init__(parent)
         self.registry = registry
         self.config = config
+        self.kind = kind
+        is_tracker = kind == "tracker"
+        plugin_dir = TRACKER_DIR if is_tracker else PLUGIN_DIR
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -168,10 +171,14 @@ class SourcesView(QWidget):
         header_layout.setSpacing(8)
         titles = QVBoxLayout()
         titles.setSpacing(2)
-        title = QLabel("Sources")
+        title = QLabel("Trackers" if is_tracker else "Sources")
         title.setProperty("role", "h1")
         titles.addWidget(title)
-        subtitle = QLabel("Each site is a plugin. Toggle sources on or off, or drop your own plugin into the folder.")
+        subtitle = QLabel(
+            "Torrent search plugins. Toggle trackers on or off; login-gated trackers use Browser scan."
+            if is_tracker else
+            "Each site is a plugin. Toggle sources on or off, or drop your own plugin into the folder."
+        )
         subtitle.setWordWrap(True)
         subtitle.setStyleSheet(f"color: {COLORS.muted}; font-size: 11.5px;")
         titles.addWidget(subtitle)
@@ -185,14 +192,15 @@ class SourcesView(QWidget):
 
         folder_button = QPushButton("Open folder")
         folder_button.setIcon(icon("folder", COLORS.muted, 15))
-        folder_button.clicked.connect(lambda: open_in_file_manager(PLUGIN_DIR))
+        folder_button.clicked.connect(lambda: open_in_file_manager(plugin_dir))
         header_layout.addWidget(folder_button)
 
-        new_button = QPushButton("New plugin")
-        new_button.setProperty("variant", "primary")
-        new_button.setIcon(icon("sparkles", "#FFFFFF", 15))
-        new_button.clicked.connect(self.new_plugin)
-        header_layout.addWidget(new_button)
+        if not is_tracker:
+            new_button = QPushButton("New plugin")
+            new_button.setProperty("variant", "primary")
+            new_button.setIcon(icon("sparkles", "#FFFFFF", 15))
+            new_button.clicked.connect(self.new_plugin)
+            header_layout.addWidget(new_button)
         outer.addWidget(header)
         outer.addWidget(Divider())
 
@@ -241,7 +249,7 @@ class SourcesView(QWidget):
             widget = item.widget()
             if widget:
                 widget.deleteLater()
-        for loaded in self.registry.all():
+        for loaded in (self.registry.trackers() if self.kind == "tracker" else self.registry.web()):
             enabled = self.config.plugin_enabled(loaded.id)
             card = PluginCard(loaded, enabled)
             card.toggled.connect(self._on_toggle)
@@ -267,7 +275,8 @@ class SourcesView(QWidget):
         self.registry.load()
         self.refresh()
         self.plugins_changed.emit()
-        self.notify.emit(f"Reloaded {len(self.registry.plugins)} plugin(s)", "success")
+        count = len(self.registry.trackers() if self.kind == "tracker" else self.registry.web())
+        self.notify.emit(f"Reloaded {count} {'tracker' if self.kind == 'tracker' else 'plugin'}(s)", "success")
 
     def new_plugin(self) -> None:
         dialog = NewPluginDialog(self)

@@ -31,6 +31,7 @@ from ..jdownloader import JDownloader
 from ..models import GameDetails, SearchResult
 from ..net import HttpClient
 from ..plugins import PluginRegistry
+from ..sendrouter import SendRouter, is_torrent_url
 from ..sdk import guess_host, result_matches_query, title_tokens
 from .detail_panel import DetailPanel
 from .icons import app_icon, icon
@@ -61,7 +62,7 @@ PLATFORM_FILTERS = ["All", "PS5", "PS4", "PS3", "PS2", "PSP", "Switch", "Xbox", 
 class SourceRow(QWidget):
     toggled = Signal(str, bool)
 
-    def __init__(self, loaded, enabled: bool, parent=None) -> None:
+    def __init__(self, loaded, enabled: bool, compatible: bool = True, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("SourceRow")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -72,26 +73,34 @@ class SourceRow(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(9, 6, 8, 6)
         layout.setSpacing(8)
-        dot = Dot(loaded.plugin.color, 7)
+        dot = Dot(loaded.plugin.color if compatible else COLORS.faint, 7)
         layout.addWidget(dot)
         text = QVBoxLayout()
         text.setSpacing(0)
         name = QLabel(loaded.plugin.name)
-        name.setStyleSheet(f"color: {COLORS.text}; font-size: 11.5px; font-weight: 500;")
+        name.setStyleSheet(
+            f"color: {COLORS.text if compatible else COLORS.faint}; "
+            "font-size: 11.5px; font-weight: 500;"
+        )
         text.addWidget(name)
         platforms = ", ".join(loaded.plugin.platforms[:3]) or "—"
+        if not compatible:
+            platforms = "not available for this platform"
         sub = QLabel(platforms)
         sub.setStyleSheet(f"color: {COLORS.faint}; font-size: 9.5px;")
         text.addWidget(sub)
         layout.addLayout(text, 1)
-        switch = Switch(checked=enabled)
+        switch = Switch(checked=enabled and compatible)
+        switch.setEnabled(compatible)
         switch.toggled.connect(lambda value: self.toggled.emit(loaded.id, value))
         layout.addWidget(switch)
+        if not compatible:
+            self.setToolTip("This source does not host games for the selected platform.")
 
 
 class MainWindow(QMainWindow):
     def __init__(self, config: Config, registry: PluginRegistry, http: HttpClient,
-                 jd: JDownloader, browser, downloaders=None, parent=None) -> None:
+                 jd: JDownloader, browser, downloaders=None, torrents=None, parent=None) -> None:
         super().__init__(parent)
         self.config = config
         self.registry = registry
@@ -102,6 +111,11 @@ class MainWindow(QMainWindow):
             from ..downloaders.manager import DownloaderManager
             downloaders = DownloaderManager(config, jd)
         self.downloaders = downloaders
+        if torrents is None:
+            from ..torrents import TorrentManager
+            torrents = TorrentManager(config, downloaders)
+        self.torrents = torrents
+        self.send_router = SendRouter(downloaders, torrents)
         self.queue_items = load_queue()
         cover_loader().set_enabled(bool(config.get("network.fetch_covers", True)))
 
@@ -109,6 +123,9 @@ class MainWindow(QMainWindow):
         self._visible_urls: set[str] = set()
         self._skeletons: list[SkeletonCard] = []
         self._current_platform = str(config.get("ui.last_platform", "All") or "All")
+        self._mode = str(config.get("ui.mode", "web") or "web")
+        if self._mode not in ("web", "torrent"):
+            self._mode = "web"
         self._last_query = object()
         self._last_platform = object()
         self._selected_url = ""
@@ -161,7 +178,7 @@ class MainWindow(QMainWindow):
         self._shortcut("Ctrl+K", self._focus_search)
         self._shortcut("Ctrl+R", self._refresh)
         self._shortcut("Escape", self._close_panel)
-        for index in range(4):
+        for index in range(5):
             self._shortcut(f"Ctrl+{index + 1}", lambda i=index: self._switch_view(i))
 
         QTimer.singleShot(150, self._initial_load)
@@ -196,6 +213,25 @@ class MainWindow(QMainWindow):
         logo_layout.addStretch(1)
         layout.addWidget(logo_box)
 
+        mode_box = QWidget()
+        mode_layout = QHBoxLayout(mode_box)
+        mode_layout.setContentsMargins(14, 0, 14, 10)
+        mode_layout.setSpacing(6)
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self.mode_buttons = {}
+        for value, text in (("web", "Web Sources"), ("torrent", "Torrents")):
+            button = QPushButton(text)
+            button.setProperty("variant", "pill")
+            button.setCheckable(True)
+            button.setChecked(self._mode == value)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _=False, mode=value: self._set_mode(mode))
+            self.mode_group.addButton(button)
+            mode_layout.addWidget(button)
+            self.mode_buttons[value] = button
+        layout.addWidget(mode_box)
+
         nav = QWidget()
         nav_layout = QVBoxLayout(nav)
         nav_layout.setContentsMargins(0, 4, 0, 8)
@@ -207,6 +243,7 @@ class MainWindow(QMainWindow):
             ("grid", "Discover"),
             ("queue", "Queue"),
             ("plug", "Sources"),
+            ("shield", "Trackers"),
             ("settings", "Settings"),
         ]):
             button = QPushButton(f"  {text}")
@@ -225,6 +262,7 @@ class MainWindow(QMainWindow):
         sources_header_layout = QHBoxLayout(sources_header)
         sources_header_layout.setContentsMargins(18, 12, 12, 6)
         label = QLabel("SOURCES")
+        self.sources_label = label
         label.setStyleSheet(f"color: {COLORS.faint}; font-size: 9.5px; font-weight: 800; letter-spacing: 1.2px;")
         sources_header_layout.addWidget(label)
         sources_header_layout.addStretch(1)
@@ -245,11 +283,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.sources_scroll, 1)
 
         manage = QPushButton("Manage sources")
+        self.manage_button = manage
         manage.setProperty("variant", "ghost")
         manage.setIcon(icon("settings", COLORS.faint, 14))
         manage.setCursor(Qt.PointingHandCursor)
         manage.setStyleSheet(f"color: {COLORS.faint}; font-size: 10.5px; text-align: left; padding-left: 18px;")
-        manage.clicked.connect(lambda: self._switch_view(2))
+        manage.clicked.connect(lambda: self._switch_view(3 if self._mode == "torrent" else 2))
         layout.addWidget(manage)
 
         layout.addWidget(Divider())
@@ -277,7 +316,7 @@ class MainWindow(QMainWindow):
         self.jd_detail.setWordWrap(True)
         self.jd_detail.setStyleSheet(f"color: {COLORS.faint}; font-size: 9.8px;")
         jd_layout.addWidget(self.jd_detail)
-        self.jd_card.mouseReleaseEvent = lambda event: self._switch_view(3)  # type: ignore[assignment]
+        self.jd_card.mouseReleaseEvent = lambda event: self._switch_view(4)  # type: ignore[assignment]
         holder = QWidget()
         holder_layout = QVBoxLayout(holder)
         holder_layout.setContentsMargins(12, 8, 12, 12)
@@ -366,10 +405,12 @@ class MainWindow(QMainWindow):
         self.discover = self._build_discover()
         self.queue_view = QueueView(self.queue_items)
         self.sources_view = SourcesView(self.registry, self.config)
-        self.settings_view = SettingsView(self.config, self.jd, self.browser, self.downloaders)
+        self.trackers_view = SourcesView(self.registry, self.config, kind="tracker")
+        self.settings_view = SettingsView(self.config, self.jd, self.browser, self.downloaders, self.torrents)
         self.stack.addWidget(self.discover)
         self.stack.addWidget(self.queue_view)
         self.stack.addWidget(self.sources_view)
+        self.stack.addWidget(self.trackers_view)
         self.stack.addWidget(self.settings_view)
         layout.addWidget(self.stack, 1)
 
@@ -383,7 +424,7 @@ class MainWindow(QMainWindow):
         self.status_text.setStyleSheet(f"color: {COLORS.faint}; font-size: 10.5px;")
         status_layout.addWidget(self.status_text)
         status_layout.addStretch(1)
-        self.hint_label = QLabel("Ctrl+K search   ·   Esc close panel")
+        self.hint_label = QLabel("Ctrl+K search   ·   Esc close panel   ·   Ctrl+1…5 views")
         self.hint_label.setStyleSheet(f"color: {COLORS.faint}; font-size: 10px;")
         status_layout.addWidget(self.hint_label)
         status.setFixedHeight(30)
@@ -461,16 +502,19 @@ class MainWindow(QMainWindow):
         self.details_controller.ready.connect(self._on_details_ready)
         self.details_controller.failed.connect(self._on_details_failed)
 
-        self.send_controller = SendController(self.downloaders, self)
+        self.send_controller = SendController(self.send_router, self)
         self.send_controller.sent.connect(self._on_sent)
         self.send_controller.failed.connect(self._on_send_failed)
 
         self.sources_view.plugins_changed.connect(self._reload_sources)
         self.sources_view.notify.connect(self._toast)
+        self.trackers_view.plugins_changed.connect(self._reload_sources)
+        self.trackers_view.notify.connect(self._toast)
         self.settings_view.notify.connect(self._toast)
         self.settings_view.changed.connect(self._on_settings_changed)
         self.settings_view.theme_changed.connect(self._on_theme_changed)
         self.settings_view.downloader_changed.connect(self._on_downloader_changed)
+        self.settings_view.torrent_changed.connect(self._on_torrent_changed)
 
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
@@ -507,6 +551,7 @@ class MainWindow(QMainWindow):
     def _initial_load(self) -> None:
         self.check_jd_status()
         self.sources_view.refresh()
+        self.trackers_view.refresh()
         self._run_search(force=True)
 
     def _restore_geometry(self) -> None:
@@ -535,21 +580,28 @@ class MainWindow(QMainWindow):
             widget = item.widget()
             if widget:
                 widget.deleteLater()
+        items = self._mode_items()
+        platform = None if self._current_platform == "All" else self._current_platform
         enabled_count = 0
-        for loaded in self.registry.all():
+        for loaded in items:
             enabled = self.config.plugin_enabled(loaded.id)
-            enabled_count += int(enabled)
-            row = SourceRow(loaded, enabled)
+            compatible = self._plugin_supports_platform(loaded.plugin, platform)
+            enabled_count += int(enabled and compatible)
+            row = SourceRow(loaded, enabled, compatible)
             row.toggled.connect(self._on_source_toggled)
             self.sources_layout.insertWidget(self.sources_layout.count() - 1, row)
-        self.enabled_label.setText(f"{enabled_count}/{len(self.registry.plugins)}")
+        self.enabled_label.setText(f"{enabled_count}/{len(items)}")
+        self.sources_label.setText("TRACKERS" if self._mode == "torrent" else "SOURCES")
+        self.manage_button.setText("Manage trackers" if self._mode == "torrent" else "Manage sources")
         self.sources_view.refresh()
+        self.trackers_view.refresh()
 
     def _on_source_toggled(self, plugin_id: str, enabled: bool) -> None:
         self.config.set_plugin_enabled(plugin_id, enabled)
         self.config.save()
-        enabled_count = sum(1 for n in self.registry.plugins if self.config.plugin_enabled(n))
-        self.enabled_label.setText(f"{enabled_count}/{len(self.registry.plugins)}")
+        items = self._mode_items()
+        enabled_count = sum(1 for item in items if self.config.plugin_enabled(item.id))
+        self.enabled_label.setText(f"{enabled_count}/{len(items)}")
         self._run_search(force=True)
 
     def _reload_sources(self) -> None:
@@ -629,7 +681,39 @@ class MainWindow(QMainWindow):
         self.config.set("ui.last_platform", platform)
         self.config.save()
         self._apply_platform_filter()
+        self._rebuild_sources()
         self._run_search(force=True)
+
+    def _set_mode(self, mode: str) -> None:
+        if mode not in ("web", "torrent") or mode == self._mode:
+            return
+        self._mode = mode
+        self.config.set("ui.mode", mode)
+        self.config.save()
+        for value, button in self.mode_buttons.items():
+            button.setChecked(value == mode)
+        self._rebuild_sources()
+        self._run_search(force=True)
+
+    def _mode_items(self):
+        return self.registry.trackers() if self._mode == "torrent" else self.registry.web()
+
+    @staticmethod
+    def _plugin_supports_platform(plugin, platform: str | None) -> bool:
+        if not platform or platform == "All":
+            return True
+        platforms = tuple(getattr(plugin, "platforms", ()) or ())
+        if not platforms:
+            return True
+        return platform in platforms
+
+    def _eligible_plugin_ids(self) -> list[str]:
+        platform = None if self._current_platform == "All" else self._current_platform
+        return [
+            item.id for item in self._mode_items()
+            if self.config.plugin_enabled(item.id)
+            and self._plugin_supports_platform(item.plugin, platform)
+        ]
 
     def _run_search(self, force: bool = False) -> None:
         query = self.search_field.text().strip()
@@ -648,15 +732,19 @@ class MainWindow(QMainWindow):
         self.load_more_button.setEnabled(True)
         self.load_more_button.setText("Load more results")
 
-        plugin_ids = [pid for pid in self.registry.plugins if self.config.plugin_enabled(pid)]
+        plugin_ids = self._eligible_plugin_ids()
         self._clear_grid()
         self._search_errors = {}
         self._source_counts = {pid: None for pid in plugin_ids}
         self._refresh_source_status()
         self.source_status.show()
-        self.heading.setText(f"Results for “{query}”" if query else "Latest releases")
+        if query:
+            self.heading.setText(f"Results for “{query}”")
+        else:
+            self.heading.setText("Latest torrents" if self._mode == "torrent" else "Latest releases")
         self.subheading.setText(
-            f"{len(plugin_ids)} source(s) · {'searching…' if query else 'loading newest posts…'}"
+            f"{len(plugin_ids)} {'tracker' if self._mode == 'torrent' else 'source'}(s) · "
+            f"{'searching…' if query else 'loading newest posts…'}"
         )
         self.status_text.setText("Searching…")
         self.progress.show()
@@ -749,7 +837,8 @@ class MainWindow(QMainWindow):
             self._apply_sort()
             self._apply_platform_filter()
             self.subheading.setText(
-                f"{len(self.registry.plugins)} source(s) · {len(self._cards)} result(s)"
+                f"{len(getattr(self, '_source_counts', {}))} source(s) · "
+                f"{len(self._cards)} result(s)"
             )
             if self._page_new <= 0:
                 self._has_more = False
@@ -776,7 +865,8 @@ class MainWindow(QMainWindow):
             + (f" · {errors} source error(s)" if errors else "")
         )
         self.subheading.setText(
-            f"{len(self.registry.plugins)} source(s) · {len(self._cards)} result(s)"
+            f"{len(getattr(self, '_source_counts', {}))} source(s) · "
+            f"{len(self._cards)} result(s)"
             + (" · some sources failed" if errors else "")
         )
         self._has_more = bool(self._cards)
@@ -790,7 +880,7 @@ class MainWindow(QMainWindow):
     def _load_more(self) -> None:
         if self._loading_more or not self._has_more or not self._cards:
             return
-        plugin_ids = [pid for pid in self.registry.plugins if self.config.plugin_enabled(pid)]
+        plugin_ids = self._eligible_plugin_ids()
         if not plugin_ids:
             self._has_more = False
             self.load_more_box.hide()
@@ -852,6 +942,7 @@ class MainWindow(QMainWindow):
         if details.source_url.rstrip("/") != self._selected_url.rstrip("/"):
             return
         self.detail.set_details(details)
+        self._update_send_label()
         has_vault = any("link-vault.org" in link.url for link in details.links)
         if has_vault:
             self._toast(
@@ -1014,7 +1105,8 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------------- send
     def _send_to_jd(self, details: GameDetails, urls: list[str], passwords: list[str]) -> None:
         self._pending_send = (details, len(urls))
-        self.status_text.setText("Sending to JDownloader…")
+        self._pending_manager = self.send_router.label_for(urls)
+        self.status_text.setText(f"Sending to {self._pending_manager}…")
         self.send_controller.send(details.title, urls, passwords, details.source_url)
 
     def _on_sent(self, result) -> None:
@@ -1034,7 +1126,7 @@ class MainWindow(QMainWindow):
                 "plugin_id": details.plugin_id,
                 "links": link_count,
                 "mode": result.mode,
-                "manager": self.downloaders.selected_name,
+                "manager": getattr(self, "_pending_manager", self.downloaders.selected_name),
                 "time": datetime.now().strftime("%d %b %H:%M"),
                 "status": "sent",
             })
@@ -1074,10 +1166,23 @@ class MainWindow(QMainWindow):
         self.settings_view.dm_status_detail.setText(message[:240])
 
     def _on_downloader_changed(self, _plugin_id: str) -> None:
-        self.detail.set_downloader(self.downloaders.selected_name)
+        self._update_send_label()
         self.jd_title.setText(self.downloaders.selected_name)
         self._toast(f"Download manager: {self.downloaders.selected_name}", "info")
         self.check_jd_status()
+
+    def _update_send_label(self) -> None:
+        details = self.detail._details
+        has_torrent = bool(details and any(
+            is_torrent_url(link.url) or link.kind in ("torrent", "magnet")
+            for link in details.links
+        ))
+        name = self.torrents.label if has_torrent else self.downloaders.selected_name
+        self.detail.set_downloader(name)
+
+    def _on_torrent_changed(self) -> None:
+        self._update_send_label()
+        self._toast(f"Torrent manager: {self.torrents.label}", "info")
 
     # -------------------------------------------------------------------- views
     def _switch_view(self, index: int) -> None:
@@ -1089,6 +1194,8 @@ class MainWindow(QMainWindow):
         if index == 2:
             self.sources_view.refresh()
         elif index == 3:
+            self.trackers_view.refresh()
+        elif index == 4:
             self.settings_view.refresh_status()
 
     def _on_settings_changed(self) -> None:

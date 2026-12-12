@@ -10,8 +10,14 @@ touching the app.
 
 ## Features
 
-- **Unified search** across 23 sources at once (PS5/PS4/PS3/PS2/PSP/Vita,
-  Switch, Xbox, PC and retro ROMs).
+- **Unified search** across 38 web sources at once (PS5/PS4/PS3/PS2/PSP/Vita,
+  Switch, Xbox, PC and retro ROMs), with a **Web Sources / Torrents** toggle.
+- **Six tracker plugins** — EXT Torrent, The Pirate Bay, 1337x, RuTracker,
+  Torrminatorr and CS.RIN.RU — in a dedicated **Trackers** view. EXT Torrent,
+  The Pirate Bay and 1337x work without an account; the login-only trackers are
+  off by default.
+- **Platform-aware sources** — selecting PS5/PS4/PC/Retro automatically skips
+  (and visually dims) sources that do not host that platform.
 - **Game details panel** that extracts host links, file sizes and archive
   passwords and lets you pick exactly what to send.
 - **Browser scan** — one click opens the intermediate/mirror page in a real
@@ -26,6 +32,9 @@ touching the app.
   **Free Download Manager**, **pyLoad**, **FreeRapid Downloader** and
   **Mister Download Manager**. Choose one in Settings; each has its own
   options form. See [docs/download-managers.md](docs/download-managers.md).
+- **Torrent manager** — send magnet/.torrent links through the configured
+  download manager, the Windows default torrent app, qBittorrent, Transmission
+  or Deluge.
 - **Archive passwords** are detected and passed to JDownloader automatically
   (`extractPassword` / `extractPasswords`); pyLoad receives them as well.
 - **Queue history** of everything you sent.
@@ -81,6 +90,29 @@ touching the app.
 | GamePCFull | PC | Scene releases with FileCrypt containers |
 | The Dark Games | PC | Upload.ee installers |
 | Gamdie | PC | Indie games via sitemap search; Buzzheavier mirrors |
+| GoG Revived | PC | DRM-free GoG-style releases; sealed mirrors use Browser scan |
+| AnkerGames | PC | Pre-installed games; download button uses a session challenge |
+| AstralGames | PC | Browsable pre-installed catalogue |
+| GameBounty | PC | Pre-installed games; part links use Browser scan |
+| Kryoto | PC | API-backed Kryo/VikingFile/Mocha mirrors |
+| ZeiGames | PC | Pre-installed games; GoFile mirrors |
+| GamezDL | PC, Switch | Scene releases and repacks with FileCrypt |
+| RexaGames | PC | Versioned pre-installed builds |
+| GAMESPACK | PC, PS5, Switch | WordPress search; DataNodes mirrors |
+| itch.io | PC | Indie games and prototypes |
+| Vimm's Lair | Retro | Classic console ROM vault |
+| Axekin / RomHeaven / Ziperto / CG-gamesPC | Retro/PC | Browser-challenge sites; disabled by default, use Browse/Browser scan |
+
+### Trackers
+
+| Tracker | Notes |
+|---|---|
+| EXT Torrent | Direct magnet search, no account |
+| The Pirate Bay | Public APIBay JSON search, no account |
+| 1337x | Public search; Cloudflare may require Browser scan |
+| RuTracker | Login/Cloudflare; disabled by default |
+| Torrminatorr | Account required; disabled by default |
+| CS.RIN.RU | Account required; disabled by default |
 
 Sites change often. If a plugin breaks, open **Sources → Reload** and check the
 error, or fix the plugin (they are plain Python files).
@@ -226,8 +258,11 @@ gamedock/            application package
   browser.py         Qt WebEngine based resolver
   cookies.py         Chrome/Edge/Brave/Firefox cookie import
   downloaders/       download-manager plugins (aria2, IDM, pyLoad, ...)
+  torrents.py        qBittorrent / Transmission / Deluge / magnet hand-off
+  sendrouter.py      routes normal links vs magnets to the right manager
   sendresult.py      shared send result for every transport
 plugins/             built-in site plugins (one file per site)
+trackers/            torrent search plugins
 docs/                user guide, plugin guide, JDownloader guide
 installer/           Inno Setup script
 assets/              app icon and version info
@@ -257,8 +292,8 @@ python -m unittest discover -s tests -v
 
 The tests cover the HTML parser, link/password extraction, plugin loading,
 `.crawljob` generation, the clipboard fallback, MyJDownloader crypto, sitemap
-search, Chromium cookie decryption and the download-manager plugins. They do
-not hit the network.
+search, Chromium cookie decryption, the download-manager plugins and the
+tracker/torrent routing. They do not hit the network.
 
 ## Troubleshooting
 

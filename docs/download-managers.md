@@ -12,6 +12,24 @@ Archive passwords are applied automatically by **JDownloader** and **pyLoad**.
 The other managers receive the URLs only (FreeRapid also copies the password to
 the clipboard alongside the links).
 
+## Torrent manager
+
+Magnet links and `.torrent` URLs are routed separately from normal file links.
+Choose the behaviour in **Settings → Torrent manager**:
+
+| Mode | What it does |
+|---|---|
+| Use configured download manager | Sends magnets to the manager selected above (aria2, Motrix, JDownloader, …) |
+| Open magnet with default app | Lets Windows open the magnet with the default torrent program |
+| qBittorrent Web UI | Logs in to qBittorrent and calls `/api/v2/torrents/add` |
+| Transmission RPC | Calls `torrent-add` on the Transmission RPC endpoint |
+| Deluge Web UI | Logs in and calls `core.add_torrent_magnet` |
+
+qBittorrent defaults to `http://127.0.0.1:8080`, Transmission to
+`http://127.0.0.1:9091` and Deluge to `http://127.0.0.1:8112`. Passwords are
+stored with DPAPI/keyring protection. The **Test** button checks the selected
+mode.
+
 ![Download manager settings](download-managers.png)
 
 | Manager | Transport | What you need |

@@ -11,8 +11,11 @@ sends the links it finds to your download manager.
 - **Search bar (top)** — press `Ctrl+K` from anywhere to focus it. Type at least
   two characters and results appear automatically after a short pause. Recent
   searches are offered as autocomplete suggestions.
+- **Web Sources / Torrents toggle** — above Discover. Web mode searches the 38
+  site plugins; Torrents mode searches the six tracker plugins and shows them
+  in the sidebar instead.
 - **Platform pills** — filter by PS5, PS4, PS3, PS2, PSP, Switch, Xbox, PC or
-  Retro. Results with an unknown platform are always shown.
+  Retro. Sources that do not host the selected platform are skipped and dimmed.
 - **Sort** — right of the pills: Best match, Title A–Z or Source. **Retry
   failed** appears when one or more sources returned an error.
 - **Results grid** — one card per game. Cards show cover art, platform and
@@ -20,10 +23,12 @@ sends the links it finds to your download manager.
 - **Details panel (right)** — links, sizes and archive passwords for the
   selected game. Close with `Esc` or the ✕ button.
 - **Queue** — history of everything you sent to your download manager.
-- **Sources** — list of installed plugins, with toggles, reload and a starter
-  template for new plugins.
-- **Settings** — download manager, JDownloader/MyJDownloader, network limits,
-  appearance.
+- **Sources** — list of installed site plugins, with toggles, reload and a
+  starter template for new plugins.
+- **Trackers** — torrent search plugins (EXT Torrent, TPB, 1337x, RuTracker,
+  Torrminatorr, CS.RIN.RU).
+- **Settings** — download manager, torrent manager, JDownloader/MyJDownloader,
+  network limits, appearance.
 
 ## Finding a game
 
@@ -36,9 +41,10 @@ sends the links it finds to your download manager.
    - **About** — a short description.
 4. Press **Send** (the button shows the selected manager, e.g. “Send to aria2”).
 
-GameDock ships with 23 sources. The sidebar shows every source and its platform
-coverage; toggle one off to exclude it. **Sources** has the full list, reload
-button and a starter template for writing your own plugin.
+GameDock ships with 38 web sources and six tracker plugins. The sidebar shows
+the current mode (Web Sources or Torrents); toggle one off to exclude it.
+**Sources** and **Trackers** have the full list, reload button and a starter
+template for writing your own site plugin.
 
 ## Sort, history and retry
 
@@ -168,6 +174,21 @@ search is instant. You can disable the lookup in **Settings → Search & network
 (“Fetch missing cover art”). Clear the cache by deleting
 `%LOCALAPPDATA%\GameDock\cache\covers`.
 
+## Torrents and trackers
+
+Click **Torrents** above Discover to switch the sidebar to the tracker plugins.
+Search results are torrents; open one and press **Send** to hand the magnet to
+the configured **Torrent manager**.
+
+- **EXT Torrent** returns magnet links directly.
+- **The Pirate Bay** uses the public APIBay index.
+- **1337x** may occasionally require **Browse → Browser scan**.
+- **RuTracker**, **Torrminatorr** and **CS.RIN.RU** require an account and are
+  disabled by default. Sign in through the embedded browser, or keep them off.
+
+The **Trackers** nav item lists all six plugins with the same on/off switches
+as Sources. Platform filtering applies to trackers too.
+
 ## Download manager plugins
 
 **Settings → Download manager** selects where **Send** goes. Every manager is a
@@ -227,6 +248,8 @@ removes the local list (it does not touch JDownloader).
 
 - **Download manager** — choose JDownloader, aria2, Motrix, uGet, IDM, XDM,
   FDM, pyLoad, FreeRapid or Mister; each plugin has a Test button.
+- **Torrent manager** — choose the configured download manager, the Windows
+  default torrent app, qBittorrent Web UI, Transmission RPC or Deluge Web UI.
 - **JDownloader** — transfer mode, local host/port, Folder Watch path,
   download folder, auto-start and auto-extract.
 - **MyJDownloader** — email, password, "remember password" and device name.

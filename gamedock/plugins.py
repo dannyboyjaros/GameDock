@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__
-from .paths import BUILTIN_PLUGIN_DIR, PLUGIN_DIR
+from .paths import BUILTIN_PLUGIN_DIR, BUILTIN_TRACKER_DIR, PLUGIN_DIR, TRACKER_DIR
 from .sdk import Plugin, PluginContext
 
 log = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ class LoadedPlugin:
     plugin: Plugin
     path: Path
     builtin: bool = False
+    kind: str = "web"
     error: str | None = None
 
     @property
@@ -63,15 +64,17 @@ class PluginRegistry:
         self.plugins.clear()
         self.failed.clear()
         report = LoadReport()
-        directories: list[tuple[Path, bool]] = [
-            (BUILTIN_PLUGIN_DIR, True),
-            (PLUGIN_DIR, False),
+        directories: list[tuple[Path, bool, str]] = [
+            (BUILTIN_PLUGIN_DIR, True, "web"),
+            (PLUGIN_DIR, False, "web"),
+            (BUILTIN_TRACKER_DIR, True, "tracker"),
+            (TRACKER_DIR, False, "tracker"),
         ]
         for extra in extra_dirs or []:
-            directories.append((Path(extra), False))
+            directories.append((Path(extra), False, "web"))
 
         seen_paths: set[Path] = set()
-        for directory, builtin in directories:
+        for directory, builtin, kind in directories:
             if not directory or not directory.exists():
                 continue
             for path in sorted(directory.glob("*.py")):
@@ -81,7 +84,7 @@ class PluginRegistry:
                 if resolved in seen_paths:
                     continue
                 seen_paths.add(resolved)
-                loaded = self._load_file(path, builtin)
+                loaded = self._load_file(path, builtin, kind)
                 if isinstance(loaded, str):
                     self.failed.append((path, loaded))
                     report.failed.append((path, loaded))
@@ -103,7 +106,7 @@ class PluginRegistry:
         log.info("Loaded %d plugins (%d failed)", len(self.plugins), len(self.failed))
         return report
 
-    def _load_file(self, path: Path, builtin: bool) -> LoadedPlugin | str:
+    def _load_file(self, path: Path, builtin: bool, kind: str = "web") -> LoadedPlugin | str:
         module_name = f"gamedock_plugins.{path.stem}_{abs(hash(path)) & 0xFFFFFF:x}"
         try:
             spec = importlib.util.spec_from_file_location(module_name, path)
@@ -140,11 +143,17 @@ class PluginRegistry:
             return "plugin.name is empty"
         if not callable(getattr(plugin, "search", None)):
             return "plugin has no search() method"
-        return LoadedPlugin(plugin=plugin, path=path, builtin=builtin)
+        return LoadedPlugin(plugin=plugin, path=path, builtin=builtin, kind=kind)
 
     # --------------------------------------------------------------- queries
     def all(self) -> list[LoadedPlugin]:
         return sorted(self.plugins.values(), key=lambda item: item.plugin.name.lower())
+
+    def web(self) -> list[LoadedPlugin]:
+        return [item for item in self.all() if item.kind == "web"]
+
+    def trackers(self) -> list[LoadedPlugin]:
+        return [item for item in self.all() if item.kind == "tracker"]
 
     def get(self, plugin_id: str) -> Plugin | None:
         item = self.plugins.get(plugin_id)
@@ -168,6 +177,7 @@ class PluginRegistry:
                 "platforms": list(item.plugin.platforms),
                 "color": item.plugin.color,
                 "builtin": item.builtin,
+                "kind": item.kind,
                 "path": str(item.path),
                 "error": item.error,
             }
