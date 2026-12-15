@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+import time
 import unicodedata
 from urllib.parse import unquote, urlparse
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
@@ -76,7 +77,7 @@ class LinkRow(QFrame):
         top = QHBoxLayout()
         top.setSpacing(6)
         host = QLabel(link.host or (guess_host(link.url).name if guess_host(link.url) else "Link"))
-        host.setStyleSheet(f"color: {COLORS.text}; font-size: 12px; font-weight: 600;")
+        host.setObjectName("LinkHost")
         top.addWidget(host)
         kind_label, kind_color = _KIND_META.get(link.kind, ("LINK", COLORS.muted))
         badge = Badge(kind_label, kind_color)
@@ -91,11 +92,11 @@ class LinkRow(QFrame):
             top.addWidget(bp_badge)
         if link.size:
             size = QLabel(link.size)
-            size.setStyleSheet(f"color: {COLORS.faint}; font-size: 10.5px;")
+            size.setObjectName("LinkSize")
             top.addWidget(size)
         if link.label and link.label.lower() not in (host.text().lower(), ""):
             label = ElidedLabel(link.label)
-            label.setStyleSheet(f"color: {COLORS.text}; font-size: 10.5px;")
+            label.setObjectName("LinkLabel")
             label.setMaximumWidth(160)
             label.setMinimumWidth(80)
             label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
@@ -105,7 +106,7 @@ class LinkRow(QFrame):
         text_box.addLayout(top)
 
         url_label = ElidedLabel(link.url)
-        url_label.setStyleSheet(f"color: {COLORS.faint}; font-size: 10px;")
+        url_label.setObjectName("LinkUrl")
         text_box.addWidget(url_label)
         layout.addLayout(text_box, 1)
 
@@ -147,6 +148,11 @@ class DetailPanel(QFrame):
         self._rows: list[LinkRow] = []
         self._scanning = False
         self._description_full = ""
+        self._pending_link_rows: list[tuple[DownloadLink, bool]] = []
+        self._links_rendering = False
+        self._render_links_timer = QTimer(self)
+        self._render_links_timer.setInterval(0)
+        self._render_links_timer.timeout.connect(self._render_link_batch)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -448,8 +454,29 @@ class DetailPanel(QFrame):
         self._set_busy(False)
         self._update_summary()
 
+    def ensure_details_for_scan(self) -> GameDetails | None:
+        """Create an empty details record so Browser scan works after an error."""
+        if self._details is None and self._result is not None:
+            self._details = GameDetails(
+                title=self._result.title,
+                source_url=self._result.url,
+                plugin_id=self._result.plugin_id,
+                cover=self._result.cover,
+                platform=self._result.platform or "",
+            )
+            self._populate_links([])
+            self.status_box.hide()
+            self.scan_button.setEnabled(True)
+            self._update_meta()
+            self._update_summary()
+        return self._details
+
     def add_scan_links(self, urls: list[str], page_text: str = "") -> int:
-        if not self._details or not urls:
+        if not urls:
+            return 0
+        if self._details is None:
+            self.ensure_details_for_scan()
+        if not self._details:
             return 0
         existing = {link.url for link in self._details.links}
         new_links: list[DownloadLink] = []
@@ -538,7 +565,7 @@ class DetailPanel(QFrame):
 
     def scan_urls(self) -> list[str]:
         if not self._details:
-            return []
+            return [self._result.url] if self._result and self._result.url else []
         skip = re.compile(r"(guide|faq|tutorial|contact|privacy|dmca|/tag/|/author/)", re.I)
         urls = [
             link.url for link in self._details.links
@@ -561,6 +588,9 @@ class DetailPanel(QFrame):
                 destroy_widget(widget)
 
     def _clear_links(self) -> None:
+        self._render_links_timer.stop()
+        self._pending_link_rows = []
+        self._links_rendering = False
         self._rows = []
         while self.links_container.count():
             item = self.links_container.takeAt(0)
@@ -584,47 +614,105 @@ class DetailPanel(QFrame):
         row.copy_requested.connect(self._copy_text)
         row.browse_requested.connect(self.browser_requested.emit)
         self.links_container.addWidget(row)
+        row._filter_visible = True
+        row.show()
         self._rows.append(row)
+
+    _LINKS_INITIAL = 12
+    _LINKS_BATCH = 2
 
     def _populate_links(self, links: list[DownloadLink]) -> None:
         self._clear_links()
-        self.links_title.setText(f"Links ({len(links)})" if links else "Links")
-        direct_links = [link for link in links if link.kind == "direct"]
-        containers = [link for link in links if link.kind in ("container", "crypt")]
-        alternates = [link for link in links if link.kind in ("torrent", "magnet")]
-        prefer_containers = not direct_links and bool(containers)
-        prefer_alternates = not direct_links and not containers and bool(alternates)
-        first_container = containers[0].url if containers else ""
-        first_alternate = alternates[0].url if alternates else ""
-        seen_groups: set[str] = set()
-        groups: dict[str, int] = {}
-        for link in links:
-            if link.kind not in ("direct", "container", "crypt", "torrent", "magnet"):
-                self._append_link_row(link, checked=False)
-                continue
-            key = self._file_key(link)
-            groups[key] = groups.get(key, 0) + 1
-            if link.kind == "direct":
-                checked = key not in seen_groups
-                seen_groups.add(key)
-            elif link.kind in ("container", "crypt"):
-                checked = prefer_containers and link.url == first_container
+        content = self.scroll.widget()
+        if content is not None:
+            content.setUpdatesEnabled(False)
+        try:
+            self.links_title.setText(f"Links ({len(links)})" if links else "Links")
+            direct_links = [link for link in links if link.kind == "direct"]
+            containers = [link for link in links if link.kind in ("container", "crypt")]
+            alternates = [link for link in links if link.kind in ("torrent", "magnet")]
+            prefer_containers = not direct_links and bool(containers)
+            prefer_alternates = not direct_links and not containers and bool(alternates)
+            first_container = containers[0].url if containers else ""
+            first_alternate = alternates[0].url if alternates else ""
+            seen_groups: set[str] = set()
+            groups: dict[str, int] = {}
+            planned: list[tuple[DownloadLink, bool]] = []
+            for link in links:
+                if link.kind not in ("direct", "container", "crypt", "torrent", "magnet"):
+                    planned.append((link, False))
+                    continue
+                key = self._file_key(link)
+                groups[key] = groups.get(key, 0) + 1
+                if link.kind == "direct":
+                    checked = key not in seen_groups
+                    seen_groups.add(key)
+                elif link.kind in ("container", "crypt"):
+                    checked = prefer_containers and link.url == first_container
+                else:
+                    checked = prefer_alternates and link.url == first_alternate
+                planned.append((link, checked))
+            has_duplicates = any(count > 1 for count in groups.values())
+            self.mirror_hint.setVisible(has_duplicates)
+            initial = planned[: self._LINKS_INITIAL]
+            for link, checked in initial:
+                self._append_link_row(link, checked=checked)
+            self._pending_link_rows = planned[len(initial):]
+            self._links_rendering = bool(self._pending_link_rows)
+            self._rebuild_firmware_filter(links)
+            if not links:
+                self.empty_links.setText("No links were found on this page. Try the browser scan or open the page manually.")
+                self.empty_links.show()
+                self.select_all.hide()
             else:
-                checked = prefer_alternates and link.url == first_alternate
-            self._append_link_row(link, checked=checked)
-        has_duplicates = any(count > 1 for count in groups.values())
-        self.mirror_hint.setVisible(has_duplicates)
-        self._rebuild_firmware_filter(links)
-        if not links:
-            self.empty_links.setText("No links were found on this page. Try the browser scan or open the page manually.")
-            self.empty_links.show()
-            self.select_all.hide()
+                self.select_all.show()
+                self.select_all.setEnabled(not self._links_rendering)
+                if not self._links_rendering and all(row.is_checked() for row in self._rows):
+                    self.select_all.blockSignals(True)
+                    self.select_all.setChecked(True)
+                    self.select_all.blockSignals(False)
+                if self._links_rendering:
+                    self._render_links_timer.start()
+        finally:
+            if content is not None:
+                content.setUpdatesEnabled(True)
+
+    def _render_link_batch(self) -> None:
+        if not self._pending_link_rows:
+            self._finish_link_render()
+            return
+        started = time.perf_counter()
+        added = 0
+        content = self.scroll.widget()
+        if content is not None:
+            content.setUpdatesEnabled(False)
+        try:
+            while self._pending_link_rows and (
+                added < self._LINKS_BATCH or time.perf_counter() - started < 0.007
+            ):
+                link, checked = self._pending_link_rows.pop(0)
+                self._append_link_row(link, checked=checked)
+                added += 1
+        finally:
+            if content is not None:
+                content.setUpdatesEnabled(True)
+        if not self._pending_link_rows:
+            self._finish_link_render()
         else:
-            self.select_all.show()
-            if all(row.is_checked() for row in self._rows):
+            self._update_summary()
+
+    def _finish_link_render(self) -> None:
+        self._render_links_timer.stop()
+        self._links_rendering = False
+        self.select_all.setEnabled(True)
+        self._set_busy(False)
+        if self._details and self._details.links:
+            self._apply_firmware_filter()
+            if all(row.is_checked() for row in self._rows if not row.isHidden()):
                 self.select_all.blockSignals(True)
                 self.select_all.setChecked(True)
                 self.select_all.blockSignals(False)
+        self._update_summary()
 
     def _file_key(self, link: DownloadLink) -> str:
         if link.kind in ("container", "crypt"):
@@ -716,6 +804,8 @@ class DetailPanel(QFrame):
             self.more_button.setText("Show less")
 
     def _toggle_all(self, checked: bool) -> None:
+        if self._links_rendering:
+            return
         for row in self._rows:
             if row.isHidden():
                 continue
@@ -752,14 +842,17 @@ class DetailPanel(QFrame):
             if selected:
                 field, value = selected.split("::", 1)
                 show = getattr(link, field, None) == value
-            row.setVisible(show)
+            if show != getattr(row, "_filter_visible", True):
+                row._filter_visible = show
+                row.setVisible(show)
             if show:
                 visible += 1
             elif row.is_checked():
                 row.set_checked(False)
         if self._details and self._details.links:
             if visible:
-                self.empty_links.hide()
+                if self.empty_links.isVisible():
+                    self.empty_links.hide()
             else:
                 self.empty_links.setText("No links match the selected firmware filter.")
                 self.empty_links.show()
@@ -767,6 +860,12 @@ class DetailPanel(QFrame):
 
     def _update_summary(self) -> None:
         if not self._details:
+            return
+        if self._links_rendering:
+            total = len(self._rows) + len(self._pending_link_rows)
+            self.summary_label.setText(f"Loading links… {len(self._rows)} of {total}")
+            self.send_button.setEnabled(False)
+            self.copy_button.setEnabled(False)
             return
         visible_rows = [row for row in self._rows if not row.isHidden()]
         checked = [row for row in visible_rows if row.is_checked()]
@@ -785,7 +884,7 @@ class DetailPanel(QFrame):
         self.send_button.setEnabled(bool(checked) and not self._scanning)
 
     def _send(self) -> None:
-        if not self._details:
+        if not self._details or self._links_rendering:
             return
         urls = [
             row.link.url for row in self._rows
@@ -802,12 +901,15 @@ class DetailPanel(QFrame):
             return
 
     def _scan(self) -> None:
-        if not self._details:
+        if self._details is None and self._result is None:
             return
         urls = self.scan_urls()
         if not urls:
             return
-        self.browser_scan_requested.emit(self._details, urls)
+        details = self.ensure_details_for_scan()
+        if details is None:
+            return
+        self.browser_scan_requested.emit(details, urls)
 
     def _browse(self) -> None:
         if self._details:
@@ -852,7 +954,7 @@ class DetailPanel(QFrame):
             self.copied.emit("Updated details from the browser page")
 
     def _copy_links(self) -> None:
-        if not self._details:
+        if not self._details or self._links_rendering:
             return
         urls = [
             row.link.url for row in self._rows

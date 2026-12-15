@@ -82,14 +82,15 @@ class Nswpedia(Plugin):
             links.extend(extract_links(download_page.dom, download_url))
 
             versions = []
-            for row in download_page.dom.select("tr"):
-                anchor = row.find('a[href*="download_list"]')
-                if not anchor:
+            for anchor in download_page.dom.select('a[href*="download_list"]'):
+                version_url = anchor.get("href")
+                if not version_url:
                     continue
-                cells = [cell.text for cell in row.select("td")]
+                row = anchor.closest("tr")
+                cells = [cell.text for cell in row.select("td")] if row is not None else []
                 versions.append({
-                    "url": anchor.get("href"),
-                    "label": cells[0] if cells else anchor.text,
+                    "url": version_url,
+                    "label": (cells[0] if cells else anchor.text) or "Download",
                     "size": cells[1] if len(cells) > 1 else None,
                     "type": cells[2] if len(cells) > 2 else None,
                 })

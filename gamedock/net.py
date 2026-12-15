@@ -120,7 +120,7 @@ class _Cache:
             self._data.move_to_end(key)
             self._bytes += len(response.content)
             while len(self._data) > self.size or self._bytes > self.max_bytes:
-                _stamp, evicted = self._data.popitem(last=False)
+                _key, (_stamp, evicted) = self._data.popitem(last=False)
                 self._bytes -= len(evicted.content)
 
     def clear(self) -> None:

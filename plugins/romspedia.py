@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 from gamedock.sdk import (
     DownloadLink,
@@ -88,7 +88,7 @@ class Romspedia(Plugin):
                 plugin_id=self.id,
                 title=_title_from_url(full),
                 url=full,
-                cover=(image.get("data-src") or image.get("src")) if image else None,
+                cover=urljoin(self.base_url, image.get("data-src") or image.get("src")) if image and (image.get("data-src") or image.get("src")) else None,
                 platform=platform or _platform_from_url(full),
             ))
             if len(results) >= 24:

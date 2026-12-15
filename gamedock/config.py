@@ -85,11 +85,32 @@ DEFAULTS: dict[str, Any] = {
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
+    """Merge saved settings over defaults, rejecting wrong-typed values.
+
+    A damaged or hand-edited config must never crash the UI: known keys with
+    an incompatible type fall back to their default, while unknown keys are
+    preserved as-is.
+    """
     result = copy.deepcopy(base)
-    for key, value in (overlay or {}).items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _deep_merge(result[key], value)
-        else:
+    if not isinstance(overlay, dict):
+        return result
+    for key, value in overlay.items():
+        if key not in result:
+            result[key] = value
+            continue
+        default = result[key]
+        if isinstance(default, dict):
+            if isinstance(value, dict):
+                result[key] = _deep_merge(default, value)
+        elif default is None:
+            result[key] = value
+        elif isinstance(default, bool):
+            if isinstance(value, bool):
+                result[key] = value
+        elif isinstance(default, (int, float)):
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                result[key] = value
+        elif isinstance(value, type(default)):
             result[key] = value
     return result
 
@@ -228,15 +249,22 @@ class Config:
     # -------------------------------------------------------------- plugins
     def plugin_enabled(self, plugin_id: str) -> bool:
         enabled = self.get("plugins.enabled", {})
+        if not isinstance(enabled, dict):
+            return True
         return bool(enabled.get(plugin_id, True))
 
     def set_plugin_enabled(self, plugin_id: str, enabled: bool) -> None:
-        values = dict(self.get("plugins.enabled", {}))
+        current = self.get("plugins.enabled", {})
+        values = dict(current) if isinstance(current, dict) else {}
         values[plugin_id] = bool(enabled)
         self.set("plugins.enabled", values)
 
     def plugin_options(self, plugin_id: str) -> dict:
-        return dict((self.get("plugin_options", {}) or {}).get(plugin_id) or {})
+        options = self.get("plugin_options", {})
+        if not isinstance(options, dict):
+            return {}
+        item = options.get(plugin_id)
+        return dict(item) if isinstance(item, dict) else {}
 
     # -------------------------------------------------------------- secrets
     def jd_password(self) -> str:

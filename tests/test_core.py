@@ -12,6 +12,7 @@ from gamedock.config import Config
 from gamedock.htmldom import parse
 from gamedock.jdownloader import JDownloader, MyJDClient, write_crawljob
 from gamedock.models import DownloadLink, GameDetails, SearchResult
+from gamedock.net import Response, _Cache
 from gamedock.plugins import PluginRegistry
 from gamedock.sdk import b64_html, extract_links, find_passwords, find_size, guess_platform
 
@@ -66,6 +67,22 @@ class LinkExtractionTests(unittest.TestCase):
         kinds = {link.url: link.kind for link in links}
         self.assertEqual(kinds["https://filecrypt.cc/Container/123.html"], "container")
         self.assertEqual(kinds["https://zovo.to/abc"], "shortener")
+
+    def test_bluemediafiles_is_recognized_as_page(self):
+        links = extract_links(
+            '<a href="https://bluemediafiles.com/url-generator.php?url=ABC">Part 1</a>',
+            "https://igg-games.com/game.html",
+        )
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].kind, "page")
+        self.assertEqual(links[0].host, "BlueMediaFiles")
+
+    def test_page_cover_is_absolute(self):
+        from gamedock.sdk import Page
+        page = Page('<meta property="og:image" content="/images/cover.jpg">', "https://site.test/game/")
+        self.assertEqual(page.cover, "https://site.test/images/cover.jpg")
+        page2 = Page('<img src="//cdn.site.test/c.jpg">', "https://site.test/game/")
+        self.assertEqual(page2.cover, "https://cdn.site.test/c.jpg")
 
     def test_passwords(self):
         text = (
@@ -309,6 +326,30 @@ class JDownloaderFallbackTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_wrong_types_fall_back_to_defaults(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps({
+                "network": {"timeout": "oops", "max_results": "many", "browser_scan": 1},
+                "ui": {"search_history": "not-a-list", "mode": 123, "last_platform": 99},
+                "plugins": {"enabled": [1, 2]},
+                "plugin_options": ["bad"],
+                "unknown_section": {"keep": True},
+            }), encoding="utf-8")
+            config = Config(path)
+            self.assertEqual(config.get("network.timeout"), 25)
+            self.assertEqual(config.get("network.max_results"), 24)
+            self.assertIs(config.get("network.browser_scan"), True)
+            self.assertEqual(config.get("ui.search_history"), [])
+            self.assertEqual(config.get("ui.mode"), "web")
+            self.assertEqual(config.get("ui.last_platform"), "All")
+            self.assertIs(config.get("unknown_section.keep"), True)
+            self.assertIs(config.plugin_enabled("anything"), True)
+            self.assertEqual(config.plugin_options("anything"), {})
+            config.set_plugin_enabled("anything", False)
+            self.assertIs(config.plugin_enabled("anything"), False)
+
     def test_roundtrip(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.json"
@@ -385,6 +426,41 @@ class CookieImportTests(unittest.TestCase):
             self.assertEqual(cookies[0]["value"], "abc123")
             self.assertTrue(cookies[0]["http_only"])
             self.assertEqual(stats["total"], 1)
+
+
+class HttpCacheTests(unittest.TestCase):
+    @staticmethod
+    def _response(size: int, url: str = "https://x/"):
+        return Response(200, url, {}, b"x" * size)
+
+    def test_evicts_by_entry_count_without_error(self):
+        cache = _Cache(ttl=60, size=3, max_bytes=10_000_000)
+        for index in range(5):
+            cache.put(f"k{index}", self._response(10, f"https://x/{index}"))
+        self.assertIsNone(cache.get("k0"))
+        self.assertIsNone(cache.get("k1"))
+        self.assertIsNotNone(cache.get("k2"))
+        self.assertIsNotNone(cache.get("k4"))
+
+    def test_evicts_by_byte_budget_without_error(self):
+        cache = _Cache(ttl=60, size=50, max_bytes=400)
+        for index in range(12):
+            cache.put(f"k{index}", self._response(40, f"https://x/{index}"))
+        self.assertIsNone(cache.get("k0"))
+        self.assertIsNotNone(cache.get("k11"))
+        self.assertLessEqual(cache._bytes, 400)
+
+    def test_replacing_key_updates_byte_accounting(self):
+        cache = _Cache(ttl=60, size=10, max_bytes=400)
+        cache.put("same", self._response(60))
+        cache.put("same", self._response(60))
+        self.assertIsNotNone(cache.get("same"))
+        self.assertEqual(cache._bytes, 60)
+
+    def test_oversized_response_is_not_stored(self):
+        cache = _Cache(ttl=60, size=10, max_bytes=100)
+        cache.put("huge", self._response(50))
+        self.assertIsNone(cache.get("huge"))
 
 
 if __name__ == "__main__":

@@ -306,6 +306,7 @@ class SettingsView(QWidget):
         row.addWidget(_field("Browser profile", self.browser_combo), 1)
         self.cookie_import_button = QPushButton("Import cookies")
         self.cookie_import_button.setIcon(icon("download", COLORS.muted, 15))
+        self.cookie_import_button.setEnabled(False)
         self.cookie_import_button.clicked.connect(self._import_cookies)
         row.addWidget(self.cookie_import_button, alignment=Qt.AlignBottom)
         refresh = QPushButton("Refresh")
@@ -332,7 +333,13 @@ class SettingsView(QWidget):
         ))
 
         self.cookie_domains.editingFinished.connect(self._save)
-        self._refresh_browser_profiles()
+        self._profiles_loaded = False
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._profiles_loaded:
+            self._profiles_loaded = True
+            self._refresh_browser_profiles()
 
     def _refresh_browser_profiles(self) -> None:
         self.browser_combo.clear()

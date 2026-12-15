@@ -7,6 +7,7 @@ import logging
 from collections import OrderedDict
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urljoin
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QPixmap
@@ -104,7 +105,15 @@ class CoverLoader(QObject):
         self._pool.setMaxThreadCount(8)
         self._lookup_pool = QThreadPool(self)
         self._lookup_pool.setMaxThreadCount(3)
-        self._prune_disk_cache()
+        # Prune the on-disk cover cache after startup so opening the app does
+        # not stat hundreds of files before the first paint.
+        QTimer.singleShot(2500, self._start_cache_prune)
+
+    def _start_cache_prune(self) -> None:
+        try:
+            self._pool.start(Worker(self._prune_disk_cache), -1)
+        except Exception:
+            pass
 
     @staticmethod
     def _prune_disk_cache(keep: int = 600) -> None:
@@ -373,6 +382,15 @@ class SearchController(QObject):
             result.source_name = plugin.name
             if not result.plugin_id:
                 result.plugin_id = plugin.id
+            cover = (result.cover or "").strip()
+            if cover.startswith("//"):
+                result.cover = "https:" + cover
+            elif cover and not cover.lower().startswith(("http://", "https://", "data:")):
+                result.cover = (
+                    urljoin(result.url, cover)
+                    if result.url.lower().startswith(("http://", "https://"))
+                    else None
+                )
         return plugin.id, results
 
     def _on_done(self, payload, generation: int) -> None:

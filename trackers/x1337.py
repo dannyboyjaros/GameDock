@@ -31,7 +31,9 @@ class X1337(Plugin):
         query = (query or "").strip()
         last_error = ""
         for base in _BASES:
-            url = (f"{base}/search/{quote(query)}/{max(1, int(page or 1))}/"
+            # The plain /search/ endpoint returns mixed categories and recent
+            # non-game uploads; category-search keeps it in Games.
+            url = (f"{base}/category-search/{quote(query)}/Games/{max(1, int(page or 1))}/"
                    if query else f"{base}/popular-games")
             try:
                 response = ctx.http.get(url)

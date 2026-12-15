@@ -375,6 +375,12 @@ def build_stylesheet(accent: str, family: str, assets_dir: str = "") -> str:
         border-radius: 9px;
     }}
     QFrame#LinkRow:hover {{ border-color: {c.border_strong}; background: {c.surface_3}; }}
+    QLabel#GameCardTitle {{ font-size: 12.5px; font-weight: 600; color: #E9EEF7; }}
+    QLabel#GameCardSource {{ color: {c.muted}; font-size: 10.5px; }}
+    QLabel#GameCardSize, QLabel#LinkSize {{ color: {c.faint}; font-size: 10.5px; }}
+    QLabel#LinkHost {{ color: {c.text}; font-size: 12px; font-weight: 600; }}
+    QLabel#LinkLabel {{ color: {c.text}; font-size: 10.5px; }}
+    QLabel#LinkUrl {{ color: {c.faint}; font-size: 10px; }}
     QFrame#NoteBox {{
         background: rgba(255, 180, 84, 18);
         border: 1px solid rgba(255, 180, 84, 55);

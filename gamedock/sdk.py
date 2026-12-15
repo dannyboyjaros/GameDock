@@ -26,6 +26,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Iterable
 from urllib.parse import urljoin, urlparse, unquote
 
@@ -104,6 +105,7 @@ HOSTS: tuple[Host, ...] = (
     Host("sharezip", "share.zip", ("share.zip",), "#6366f1", "page"),
     Host("dlpsgame", "DLPSGame", ("dlpsgame.com",), "#8b5cf6", "page"),
     Host("dgp3", "DownloadGamePS3", ("downloadgameps3.net", "downloadgameps3.com"), "#f97316", "page"),
+    Host("bluemedia", "BlueMediaFiles", ("bluemediafiles.com",), "#38bdf8", "page"),
     Host("torrent", "Torrent", (".torrent",), "#22c55e", "torrent"),
 )
 
@@ -369,12 +371,17 @@ def title_tokens(text: str) -> set[str]:
     return {token for token in tokens if token not in _TITLE_NOISE}
 
 
-def result_matches_query(title: str, url: str, query: str) -> bool:
-    """Cheap relevance check for fuzzy site searches."""
-    tokens = [
+@lru_cache(maxsize=256)
+def _query_match_tokens(query: str) -> tuple[str, ...]:
+    return tuple(
         token for token in re.findall(r"[a-z0-9]+", _normalise(query))
         if len(token) > 2 and token not in _QUERY_STOPWORDS
-    ]
+    )
+
+
+def result_matches_query(title: str, url: str, query: str) -> bool:
+    """Cheap relevance check for fuzzy site searches."""
+    tokens = _query_match_tokens(query)
     if not tokens:
         return True
     words = set(re.findall(r"[a-z0-9]+", _normalise(f"{title} {url}")))
@@ -574,12 +581,18 @@ class Page:
     @property
     def cover(self) -> str | None:
         value = self.meta("og:image") or self.meta("twitter:image")
-        if value:
-            return value
-        image = self.dom.find("article img") or self.dom.find("img")
-        if image:
-            return image.get("data-src") or image.get("src")
-        return None
+        if not value:
+            image = self.dom.find("article img") or self.dom.find("img")
+            if image:
+                value = image.get("data-src") or image.get("src")
+        if not value:
+            return None
+        value = str(value).strip()
+        if value.startswith("//"):
+            return "https:" + value
+        if value and not value.lower().startswith(("http://", "https://", "data:")):
+            return urljoin(self.url or "", value)
+        return value or None
 
     def links(self, **kwargs) -> list[DownloadLink]:
         return extract_links(self.dom, self.url or "", **kwargs)

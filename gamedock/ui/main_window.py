@@ -41,12 +41,11 @@ from .settings_view import SettingsView
 from .sources_view import SourcesView
 from .theme import COLORS, apply_theme
 from .widgets import (
+    CardGrid,
     Divider,
     Dot,
     ElidedLabel,
     EmptyState,
-    FlowLayout,
-    FlowWidget,
     GameCard,
     IconButton,
     SkeletonCard,
@@ -517,8 +516,7 @@ class MainWindow(QMainWindow):
         self.source_status.hide()
         layout.addWidget(self.source_status)
 
-        self.grid_widget = FlowWidget(FlowLayout(None, 0, 16, 16))
-        self.grid_layout = self.grid_widget.layout()
+        self.grid_widget = CardGrid(16)
         layout.addWidget(self.grid_widget)
 
         self.load_more_box = QWidget()
@@ -764,23 +762,14 @@ class MainWindow(QMainWindow):
                 item[1].result.title.lower(),
             ))
         desired = [card for _url, card in items]
-        current = [
-            self.grid_layout.itemAt(index).widget()
-            for index in range(self.grid_layout.count())
-        ]
-        if current == desired:
-            # Cards already appear in the requested order; re-adding them all
-            # would rebuild the whole layout for nothing.
+        if self.grid_widget.cards() == desired:
+            # Cards already appear in the requested order.
             return
         self.grid_widget.setUpdatesEnabled(False)
         try:
-            for card in self._cards.values():
-                self.grid_layout.removeWidget(card)
-            for card in desired:
-                self.grid_layout.addWidget(card)
+            self.grid_widget.set_cards(desired)
         finally:
             self.grid_widget.setUpdatesEnabled(True)
-        self.grid_layout.invalidate()
 
     def _set_platform(self, platform: str) -> None:
         platform = (platform or "All").strip() or "All"
@@ -881,7 +870,7 @@ class MainWindow(QMainWindow):
         self._current_results = {}
         for _index in range(min(6, max(1, len(plugin_ids)))):
             skeleton = SkeletonCard()
-            self.grid_layout.addWidget(skeleton)
+            self.grid_widget.add_card(skeleton)
             self._skeletons.append(skeleton)
         self.search_controller.search(plugin_ids, query, platform, page=1)
 
@@ -891,6 +880,7 @@ class MainWindow(QMainWindow):
         self._pending_urls.clear()
         self._search_finished_total = None
         self._current_results = {}
+        self.grid_widget.clear()
         for card in self._cards.values():
             destroy_widget(card)
         self._cards.clear()
@@ -949,10 +939,12 @@ class MainWindow(QMainWindow):
         if not self._pending_results:
             self._maybe_finalize_search()
             return
-        self.grid_widget.setUpdatesEnabled(False)
         created = 0
+        started = time.perf_counter()
         platform = None if self._current_platform == "All" else self._current_platform
-        while self._pending_results and created < 4:
+        while self._pending_results:
+            if created and time.perf_counter() - started >= 0.010:
+                break
             _plugin_id, result = self._pending_results.pop(0)
             self._pending_urls.discard(result.url)
             if result.url in self._cards:
@@ -962,10 +954,9 @@ class MainWindow(QMainWindow):
             card = GameCard(result)
             card.clicked.connect(self._open_details)
             card.context_requested.connect(self._card_context_menu)
-            self.grid_layout.addWidget(card)
+            self.grid_widget.add_card(card)
             self._cards[result.url] = card
             created += 1
-        self.grid_widget.setUpdatesEnabled(True)
         if self._pending_results:
             self._ui_timer.start(1)
         else:
@@ -991,6 +982,7 @@ class MainWindow(QMainWindow):
         if self._skeletons:
             skeleton = self._skeletons.pop()
             skeleton.stop()
+            self.grid_widget.remove_card(skeleton)
             destroy_widget(skeleton)
 
     def _on_search_finished(self, total: int) -> None:
@@ -1024,6 +1016,7 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         for skeleton in self._skeletons:
             skeleton.stop()
+            self.grid_widget.remove_card(skeleton)
             destroy_widget(skeleton)
         self._skeletons.clear()
         self._apply_sort()
@@ -1096,14 +1089,20 @@ class MainWindow(QMainWindow):
     def _apply_platform_filter(self) -> None:
         platform = self._current_platform
         visible = 0
+        changed = False
         self.grid_widget.setUpdatesEnabled(False)
         try:
             for url, card in self._cards.items():
                 card_platform = card.result.platform
                 show = platform == "All" or card_platform is None or card_platform == platform
-                card.setVisible(show)
+                if show != getattr(card, "_platform_visible", True):
+                    card._platform_visible = show
+                    card.setVisible(show)
+                    changed = True
                 if show:
                     visible += 1
+            if changed:
+                self.grid_widget.relayout()
         finally:
             self.grid_widget.setUpdatesEnabled(True)
         self._visible_urls = {

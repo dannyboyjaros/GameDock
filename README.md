@@ -174,8 +174,8 @@ winget install JRSoftware.InnoSetup
 Output:
 
 - `dist\GameDock\GameDock.exe` — self-contained app folder (no Python needed)
-- `dist\GameDock-1.1.0-portable.zip` — unpack anywhere and run
-- `dist\installer\GameDock-Setup-1.1.0.exe` — per-user installer with Start
+- `dist\GameDock-1.2.0-portable.zip` — unpack anywhere and run
+- `dist\installer\GameDock-Setup-1.2.0.exe` — per-user installer with Start
   Menu/desktop shortcuts and an uninstaller
 
 The installer is per-user (`%LOCALAPPDATA%\Programs\GameDock`) so it does not

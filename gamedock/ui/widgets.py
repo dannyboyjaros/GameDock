@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -52,6 +53,8 @@ class FlowLayout(QLayout):
         self._items = []
         self._h = h_spacing
         self._v = v_spacing
+        self._hints: dict[object, QSize] = {}
+        self._fixed_sizes: dict[object, QSize] = {}
         self.setContentsMargins(margin, margin, margin, margin)
 
     def addItem(self, item) -> None:  # noqa: N802
@@ -64,7 +67,18 @@ class FlowLayout(QLayout):
         return self._items[index] if 0 <= index < len(self._items) else None
 
     def takeAt(self, index):  # noqa: N802
-        return self._items.pop(index) if 0 <= index < len(self._items) else None
+        if 0 <= index < len(self._items):
+            item = self._items.pop(index)
+            self._hints.pop(id(item), None)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                self._fixed_sizes.pop(widget, None)
+            return item
+        return None
+
+    def invalidate(self) -> None:  # noqa: N802
+        self._hints.clear()
+        super().invalidate()
 
     def expandingDirections(self):  # noqa: N802
         return Qt.Orientations(Qt.Orientation(0))
@@ -82,10 +96,26 @@ class FlowLayout(QLayout):
     def sizeHint(self) -> QSize:  # noqa: N802
         return self.minimumSize()
 
+    def _item_hint(self, item) -> QSize:
+        widget = item.widget()
+        if widget is not None:
+            fixed = self._fixed_sizes.get(widget)
+            if fixed is not None:
+                return fixed
+            if widget.width() > 0 and widget.height() > 0 and widget.minimumSize() == widget.maximumSize():
+                fixed = widget.size()
+                self._fixed_sizes[widget] = fixed
+                return fixed
+        hint = self._hints.get(id(item))
+        if hint is None:
+            hint = item.sizeHint()
+            self._hints[id(item)] = hint
+        return hint
+
     def minimumSize(self) -> QSize:  # noqa: N802
         size = QSize()
         for item in self._items:
-            size = size.expandedTo(item.minimumSize())
+            size = size.expandedTo(self._item_hint(item))
         margins = self.contentsMargins()
         size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
         return size
@@ -99,7 +129,7 @@ class FlowLayout(QLayout):
             widget = item.widget()
             if widget is not None and widget.isHidden():
                 continue
-            hint = item.sizeHint()
+            hint = self._item_hint(item)
             next_x = x + hint.width() + self._h
             if next_x - self._h > effective.right() + 1 and line_height > 0:
                 x = effective.x()
@@ -107,10 +137,116 @@ class FlowLayout(QLayout):
                 next_x = x + hint.width() + self._h
                 line_height = 0
             if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), hint))
+                target = QRect(QPoint(x, y), hint)
+                if widget is None or widget.geometry() != target:
+                    item.setGeometry(target)
             x = next_x
             line_height = max(line_height, hint.height())
         return y + line_height - rect.y() + margins.bottom()
+
+
+class CardGrid(QWidget):
+    """Lightweight wrapping grid for the fixed-size game cards.
+
+    A QLayout-based flow grid re-measures and repositions every item whenever
+    one card is added or shown, which becomes quadratic over a large batch.
+    This widget keeps the card list itself and only moves the cards that
+    actually need it, so adding a result is O(1) and filtering is one pass.
+    """
+
+    def __init__(self, spacing: int = 16, cell_width: int = 202,
+                 cell_height: int = 332, parent=None) -> None:
+        super().__init__(parent)
+        self._cards: list[QWidget] = []
+        self._spacing = spacing
+        self._cell_w = cell_width
+        self._cell_h = cell_height
+        self._cols = 1
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFixedHeight(0)
+
+    # ------------------------------------------------------------ Qt hooks
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.relayout()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.width() or 800, self.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, self.height())
+
+    # ------------------------------------------------------------- public
+    def cards(self) -> list[QWidget]:
+        return list(self._cards)
+
+    def count(self) -> int:
+        return len(self._cards)
+
+    def _columns(self) -> int:
+        width = self.width()
+        if width <= 0:
+            return 1
+        return max(1, (width + self._spacing) // (self._cell_w + self._spacing))
+
+    def _position_for(self, visible_index: int, cols: int) -> tuple[int, int]:
+        row, col = divmod(visible_index, cols)
+        return (
+            col * (self._cell_w + self._spacing),
+            row * (self._cell_h + self._spacing),
+        )
+
+    def _visible_count(self) -> int:
+        return sum(1 for card in self._cards if not card.isHidden())
+
+    def _apply_height(self, visible_count: int) -> None:
+        cols = max(1, self._cols)
+        rows = (visible_count + cols - 1) // cols if visible_count else 0
+        height = rows * self._cell_h + max(0, rows - 1) * self._spacing
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+    def add_card(self, card: QWidget) -> None:
+        self._cards.append(card)
+        card.setParent(self)
+        if card.width() <= 0 or card.height() <= 0:
+            card.resize(self._cell_w, self._cell_h)
+        self._cols = self._columns()
+        visible_before = self._visible_count() - (0 if card.isHidden() else 1)
+        x, y = self._position_for(visible_before, self._cols)
+        if card.geometry() != QRect(x, y, card.width(), card.height()):
+            card.setGeometry(x, y, card.width(), card.height())
+        card.show()
+        self._apply_height(visible_before + 1)
+
+    def remove_card(self, card: QWidget) -> None:
+        try:
+            self._cards.remove(card)
+        except ValueError:
+            pass
+        self.relayout()
+
+    def set_cards(self, cards: list[QWidget]) -> None:
+        self._cards = list(cards)
+        self.relayout()
+
+    def clear(self) -> None:
+        self._cards.clear()
+        self._apply_height(0)
+
+    def relayout(self) -> None:
+        self._cols = self._columns()
+        visible_index = 0
+        for card in self._cards:
+            if card.isHidden():
+                continue
+            x, y = self._position_for(visible_index, self._cols)
+            width = card.width() or self._cell_w
+            height = card.height() or self._cell_h
+            if card.geometry() != QRect(x, y, width, height):
+                card.setGeometry(x, y, width, height)
+            visible_index += 1
+        self._apply_height(visible_index)
 
 
 class FlowWidget(QWidget):
@@ -138,6 +274,29 @@ class FlowWidget(QWidget):
 
 
 # ---------------------------------------------------------------------- cover
+@lru_cache(maxsize=48)
+def _placeholder_background(hue_one: int, width: int, height: int, dpr_key: int) -> QPixmap:
+    """Shared gradient backdrop for generated covers (cached per hue/size)."""
+    dpr = max(1, dpr_key) / 100.0
+    pixmap = QPixmap(max(1, int(width * dpr)), max(1, int(height * dpr)))
+    pixmap.setDevicePixelRatio(dpr)
+    pixmap.fill(Qt.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    rect = QRectF(0, 0, width, height)
+    hue_two = (hue_one + 55) % 360
+    gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
+    gradient.setColorAt(0.0, QColor.fromHsv(hue_one, 90, 90))
+    gradient.setColorAt(1.0, QColor.fromHsv(hue_two, 110, 42))
+    p.fillRect(rect, gradient)
+    p.setPen(QPen(QColor(255, 255, 255, 8), 1))
+    step = 22
+    for offset in range(-int(height), int(width), step):
+        p.drawLine(QPointF(offset, height), QPointF(offset + height, 0))
+    p.end()
+    return pixmap
+
+
 class CoverLabel(QWidget):
     """Cover art with a generated placeholder, rounded corners and hover zoom."""
 
@@ -146,8 +305,6 @@ class CoverLabel(QWidget):
         self._pixmap: QPixmap | None = None
         self._scaled_pixmap: QPixmap | None = None
         self._scaled_key: tuple | None = None
-        self._placeholder_pixmap: QPixmap | None = None
-        self._placeholder_key: tuple | None = None
         self._allow_title_lookup = True
         self._title = ""
         self._cover_url: str | None = None
@@ -162,7 +319,6 @@ class CoverLabel(QWidget):
 
     def set_title(self, title: str) -> None:
         self._title = title or ""
-        self._placeholder_key = None
         self.update()
 
     def set_source(self, url: str | None, title: str = "", platform: str | None = None,
@@ -171,7 +327,8 @@ class CoverLabel(QWidget):
         self._platform = platform
         self._page_url = page_url or ""
         self._allow_title_lookup = bool(lookup_title)
-        self._placeholder_key = None
+        if url and not str(url).lower().startswith(("http://", "https://")):
+            url = None
         self._cover_url = url
         self._title_requested = False
         self._pixmap = None
@@ -257,66 +414,69 @@ class CoverLabel(QWidget):
             painter.fillRect(rect, fade)
         else:
             dpr = self.devicePixelRatioF()
-            key = (self.width(), self.height(), dpr, self._title)
-            if self._placeholder_key != key or self._placeholder_pixmap is None:
-                self._placeholder_pixmap = self._render_placeholder(dpr)
-                self._placeholder_key = key
-            painter.drawPixmap(0, 0, self._placeholder_pixmap)
+            seed = int(hashlib.md5((self._title or "game").encode()).hexdigest()[:6], 16)
+            hue_one = 220 + ((seed % 70) // 10) * 10
+            backdrop = _placeholder_background(
+                hue_one, self.width(), self.height(), int(round(dpr * 100))
+            )
+            painter.drawPixmap(0, 0, backdrop)
+            initials = "".join(word[0] for word in (self._title or "?").split()[:2]).upper()
+            font = QFont(self.font())
+            font.setPixelSize(int(self.height() * 0.22))
+            font.setWeight(QFont.DemiBold)
+            painter.setFont(font)
+            painter.setPen(QColor(255, 255, 255, 44))
+            painter.drawText(rect, Qt.AlignCenter, initials or "?")
         painter.end()
-
-    def _render_placeholder(self, dpr: float) -> QPixmap:
-        width = max(1, int(self.width() * dpr))
-        height = max(1, int(self.height() * dpr))
-        pixmap = QPixmap(width, height)
-        pixmap.setDevicePixelRatio(dpr)
-        pixmap.fill(Qt.transparent)
-        p = QPainter(pixmap)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        rect = QRectF(0, 0, self.width(), self.height())
-        seed = int(hashlib.md5((self._title or "game").encode()).hexdigest()[:6], 16)
-        hue_one = 220 + seed % 70
-        hue_two = (hue_one + 55) % 360
-        gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        gradient.setColorAt(0.0, QColor.fromHsv(hue_one, 90, 90))
-        gradient.setColorAt(1.0, QColor.fromHsv(hue_two, 110, 42))
-        p.fillRect(rect, gradient)
-        p.setPen(QPen(QColor(255, 255, 255, 8), 1))
-        step = 18
-        for offset in range(-int(rect.height()), int(rect.width()), step):
-            p.drawLine(QPointF(offset, rect.height()), QPointF(offset + rect.height(), 0))
-        initials = "".join(word[0] for word in (self._title or "?").split()[:2]).upper()
-        font = QFont(self.font())
-        font.setPixelSize(int(self.height() * 0.22))
-        font.setWeight(QFont.DemiBold)
-        p.setFont(font)
-        p.setPen(QColor(255, 255, 255, 44))
-        p.drawText(rect, Qt.AlignCenter, initials or "?")
-        p.end()
-        return pixmap
 
 
 # ----------------------------------------------------------------------- badge
 class Badge(QLabel):
+    """Small coloured pill drawn directly (no per-widget stylesheet)."""
+
     def __init__(self, text: str = "", color: str = COLORS.accent, parent=None) -> None:
         super().__init__(text, parent)
         self._color = color
+        self._font = QFont(self.font())
+        self._font.setPixelSize(10)
+        self._font.setWeight(QFont.Bold)
+        self.setFont(self._font)
         self.setAlignment(Qt.AlignCenter)
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        self._restyle()
 
     def _restyle(self) -> None:
-        c = QColor(self._color)
-        self.setStyleSheet(
-            "QLabel {"
-            f"background: rgba({c.red()}, {c.green()}, {c.blue()}, 30);"
-            f"color: {c.name()};"
-            "border-radius: 7px; padding: 2px 7px; font-size: 10px; font-weight: 700;"
-            "}"
-        )
+        self.updateGeometry()
+        self.update()
 
     def set_color(self, color: str) -> None:
         self._color = color
         self._restyle()
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        metrics = QFontMetrics(self._font)
+        return QSize(metrics.horizontalAdvance(self.text()) + 14, metrics.height() + 4)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return self.sizeHint()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        color = QColor(self._color)
+        background = QColor(color)
+        background.setAlpha(30)
+        rect = QRectF(0, 0, self.width(), self.height())
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(background)
+        painter.drawRoundedRect(rect, 7, 7)
+        painter.setPen(color)
+        painter.setFont(self._font)
+        painter.drawText(rect, int(Qt.AlignCenter), self.text())
+        painter.end()
 
 
 class Dot(QWidget):
@@ -434,8 +594,8 @@ class GameCard(QFrame):
         body_layout.setSpacing(5)
 
         self.title = QLabel(result.title)
+        self.title.setObjectName("GameCardTitle")
         self.title.setWordWrap(True)
-        self.title.setStyleSheet("font-size: 12.5px; font-weight: 600; color: #E9EEF7;")
         self.title.setFixedHeight(34)
         body_layout.addWidget(self.title)
 
@@ -445,12 +605,12 @@ class GameCard(QFrame):
             badge = Badge(result.platform, _platform_color(result.platform))
             meta.addWidget(badge)
         source = QLabel(_source_label(result))
-        source.setStyleSheet(f"color: {COLORS.muted}; font-size: 10.5px;")
+        source.setObjectName("GameCardSource")
         meta.addWidget(source)
         meta.addStretch(1)
         if result.size:
             size = QLabel(result.size)
-            size.setStyleSheet(f"color: {COLORS.faint}; font-size: 10.5px;")
+            size.setObjectName("GameCardSize")
             meta.addWidget(size)
         body_layout.addLayout(meta)
 
@@ -668,6 +828,7 @@ class SkeletonCard(QFrame):
         painter.setBrush(gradient)
         for i, width in enumerate((140, 90, 110)):
             painter.drawRoundedRect(QRectF(13, 266 + i * 20, width, 9), 4, 4)
+        painter.end()
 
     def stop(self) -> None:
         self._timer.stop()

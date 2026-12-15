@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from gamedock.sdk import (
     DownloadLink,
@@ -55,7 +55,7 @@ class AstralGames(Plugin):
                 plugin_id=self.id,
                 title=title,
                 url=full,
-                cover=(image.get("data-src") or image.get("src")) if image else None,
+                cover=urljoin(self.base_url, image.get("data-src") or image.get("src")) if image and (image.get("data-src") or image.get("src")) else None,
                 platform="PC",
             ))
             if len(results) >= 24:

@@ -286,7 +286,7 @@ removes the local list (it does not touch JDownloader).
 
 ## Windows app and installer
 
-If you use the pre-built version, run `GameDock-Setup-1.1.0.exe`. It installs
+If you use the pre-built version, run `GameDock-Setup-1.2.0.exe`. It installs
 per user (no administrator prompt) into `%LOCALAPPDATA%\Programs\GameDock` and
 adds Start Menu/desktop shortcuts. The portable ZIP contains the same app folder
 and can be unpacked anywhere.
